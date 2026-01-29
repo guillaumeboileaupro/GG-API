@@ -1,0 +1,38 @@
+import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import { appConfig } from './common/config';
+import { AuthModule } from './auth/auth.module';
+import { UsersModule } from './users/users.module';
+import { GroupsModule } from './groups/groups.module';
+import { MembershipsModule } from './memberships/memberships.module';
+import { AclModule } from './acl/acl.module';
+import { AuthorizationService } from './common/authz.service';
+import { PhotosModule } from './photos/photos.module';
+import { DriveModule } from './drive/drive.module';
+import { MailModule } from './mail/mail.module';
+import { AlbumsModule } from './albums/albums.module';
+import { SharesModule } from './shares/shares.module';
+import { WelcomeModule } from './welcome/welcome.module';
+import { CalendarModule } from './calendar/calendar.module';
+import { NotesModule } from './notes/notes.module';
+
+@Module({
+  imports: [
+    MongooseModule.forRoot(appConfig.mongoUri),
+    AuthModule,
+    UsersModule,
+    GroupsModule,
+    MembershipsModule,
+    AclModule,
+    DriveModule,
+    PhotosModule,
+    MailModule,
+    AlbumsModule,
+    SharesModule,
+    WelcomeModule,
+    CalendarModule,
+    NotesModule
+  ],
+  providers: [AuthorizationService]
+})
+export class AppModule {}

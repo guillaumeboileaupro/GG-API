@@ -1,0 +1,106 @@
+# Personal Cloud API
+
+API NestJS + MongoDB avec auth JWT + refresh, groups/memberships et ACL.
+
+## Prerequis
+- Node.js LTS
+- MongoDB
+
+## Installation
+
+```bash
+npm install
+```
+
+## Configuration
+
+```bash
+cp .env.example .env
+```
+
+Modifiez les valeurs dans `.env` si besoin.
+
+## Demarrage
+
+```bash
+npm run start:dev
+```
+
+Swagger est disponible sur `http://localhost:3000/docs`.
+
+## Exemples cURL
+
+### Register
+
+```bash
+curl -X POST http://localhost:3000/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"test@example.com","password":"secret","displayName":"Test"}'
+```
+
+### Login
+
+```bash
+curl -X POST http://localhost:3000/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"test@example.com","password":"secret"}'
+```
+
+### Refresh
+
+```bash
+curl -X POST http://localhost:3000/auth/refresh \
+  -H 'Content-Type: application/json' \
+  -d '{"refreshToken":"<token>"}'
+```
+
+### Upload Drive File
+
+```bash
+curl -X POST http://localhost:3000/drive/files \
+  -H 'Authorization: Bearer <accessToken>' \
+  -F "file=@/path/to/image.jpg"
+```
+
+### Create Photo
+
+```bash
+curl -X POST http://localhost:3000/photos \
+  -H 'Authorization: Bearer <accessToken>' \
+  -H 'Content-Type: application/json' \
+  -d '{"fileId":"<fileId>","takenAt":"2024-01-01T12:00:00Z"}'
+```
+
+## Gmail (OAuth + API)
+
+### Configuration Google Cloud
+
+1. Créez un projet Google Cloud.
+2. Activez l’API Gmail (et Drive si besoin).
+3. Configurez l’écran de consentement OAuth (External) et ajoutez vos utilisateurs de test.
+4. Créez un OAuth Client “Web application”.
+5. Ajoutez l’URI de redirection autorisé :
+   - `http://localhost:3000/mail/google/callback`
+
+### Variables d’environnement
+
+Remplissez ces variables dans `.env` :
+
+```
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_REDIRECT_URI=http://localhost:3000/mail/google/callback
+BASE_URL=http://localhost:3000
+SESSION_SECRET=change_me_session
+```
+
+### Flux OAuth
+
+- Lancez le front et connectez-vous à votre compte.
+- Ouvrez la page Mail, cliquez “Connecter Google”.
+- Google redirige vers `/mail/google/callback` et l’app stocke les tokens en MongoDB.
+
+### CSRF
+
+Toutes les routes `POST/PUT/DELETE` du module mail exigent un token CSRF (`x-csrf-token`),
+obtenu via `GET /mail/csrf`. Le frontend gère ce token automatiquement.

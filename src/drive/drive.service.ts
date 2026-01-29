@@ -1,0 +1,226 @@
+import { BadRequestException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, Types } from 'mongoose';
+import { FileItemDto } from 'personal-cloud-shared';
+import { FileItem, FileDocument } from './schemas/file.schema';
+import { PhotosService } from '../photos/photos.service';
+
+@Injectable()
+export class DriveService {
+  constructor(
+    @InjectModel(FileItem.name) private readonly fileModel: Model<FileDocument>,
+    @Inject(forwardRef(() => PhotosService)) private readonly photosService: PhotosService
+  ) {}
+
+  async getOrCreateFolderByName(ownerId: string, name: string, parentId?: string): Promise<FileItemDto> {
+    const existing = await this.fileModel
+      .findOne({
+        ownerId: new Types.ObjectId(ownerId),
+        isFolder: true,
+        name,
+        folderId: parentId ? new Types.ObjectId(parentId) : undefined,
+        deletedAt: null
+      })
+      .exec();
+    if (existing) return this.toDto(existing);
+    return this.createFolder(ownerId, name, parentId);
+  }
+
+  async createFile(
+    ownerId: string,
+    data: { folderId?: string; name: string; mimeType: string; size: number; storageKey: string }
+  ): Promise<FileItemDto> {
+    const created = new this.fileModel({
+      ownerId: new Types.ObjectId(ownerId),
+      folderId: data.folderId ? new Types.ObjectId(data.folderId) : undefined,
+      isFolder: false,
+      name: data.name,
+      mimeType: data.mimeType,
+      size: data.size,
+      storageKey: data.storageKey
+    });
+    const saved = await created.save();
+    return this.toDto(saved);
+  }
+
+  async createFolder(ownerId: string, name: string, parentId?: string): Promise<FileItemDto> {
+    const created = new this.fileModel({
+      ownerId: new Types.ObjectId(ownerId),
+      folderId: parentId ? new Types.ObjectId(parentId) : undefined,
+      isFolder: true,
+      name,
+      mimeType: 'folder',
+      size: 0,
+      storageKey: `folders/${new Types.ObjectId().toString()}`
+    });
+    const saved = await created.save();
+    return this.toDto(saved);
+  }
+
+  async listFiles(ownerId: string, params: { folderId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }) {
+    const page = Math.max(1, params.page ?? 1);
+    const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
+    const filter: Record<string, unknown> = {
+      ownerId: new Types.ObjectId(ownerId),
+      isFolder: false
+    };
+    if (params.folderId) filter.folderId = new Types.ObjectId(params.folderId);
+    if (params.search) filter.name = { $regex: params.search, $options: 'i' };
+    if (params.trashed) filter.deletedAt = { $ne: null };
+    if (!params.trashed) filter.deletedAt = null;
+
+    const [items, total] = await Promise.all([
+      this.fileModel
+        .find(filter)
+        .sort({ updatedAt: -1 })
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .exec(),
+      this.fileModel.countDocuments(filter).exec()
+    ]);
+
+    return {
+      items: items.map((item) => this.toDto(item)),
+      page,
+      pageSize,
+      total
+    };
+  }
+
+  async listFolders(ownerId: string, params: { parentId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }) {
+    const page = Math.max(1, params.page ?? 1);
+    const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 200));
+    const filter: Record<string, unknown> = {
+      ownerId: new Types.ObjectId(ownerId),
+      isFolder: true
+    };
+    if (params.parentId) filter.folderId = new Types.ObjectId(params.parentId);
+    if (params.search) filter.name = { $regex: params.search, $options: 'i' };
+    if (params.trashed) filter.deletedAt = { $ne: null };
+    if (!params.trashed) filter.deletedAt = null;
+
+    const [items, total] = await Promise.all([
+      this.fileModel
+        .find(filter)
+        .sort({ name: 1 })
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .exec(),
+      this.fileModel.countDocuments(filter).exec()
+    ]);
+
+    return {
+      items: items.map((item) => this.toDto(item)),
+      page,
+      pageSize,
+      total
+    };
+  }
+
+  async updateFolder(ownerId: string, id: string, updates: { name?: string; parentId?: string | null }) {
+    const folder = await this.fileModel
+      .findOne({
+        _id: new Types.ObjectId(id),
+        ownerId: new Types.ObjectId(ownerId),
+        isFolder: true,
+        deletedAt: null
+      })
+      .exec();
+    if (!folder) throw new NotFoundException('Folder not found');
+    if (updates.name) folder.name = updates.name;
+    if (updates.parentId !== undefined) {
+      folder.folderId = updates.parentId ? new Types.ObjectId(updates.parentId) : undefined;
+    }
+    const saved = await folder.save();
+    return this.toDto(saved);
+  }
+
+  async updateFile(ownerId: string, id: string, updates: { name?: string; folderId?: string | null }) {
+    const file = await this.fileModel
+      .findOne({
+        _id: new Types.ObjectId(id),
+        ownerId: new Types.ObjectId(ownerId),
+        isFolder: false,
+        deletedAt: null
+      })
+      .exec();
+    if (!file) throw new NotFoundException('File not found');
+
+    if (updates.name) {
+      file.name = updates.name;
+    }
+    if (updates.folderId !== undefined) {
+      if (updates.folderId) {
+        const folder = await this.fileModel
+          .findOne({
+            _id: new Types.ObjectId(updates.folderId),
+            ownerId: new Types.ObjectId(ownerId),
+            isFolder: true,
+            deletedAt: null
+          })
+          .exec();
+        if (!folder) throw new NotFoundException('Folder not found');
+        file.folderId = folder._id;
+      } else {
+        file.folderId = undefined;
+      }
+    }
+
+    const saved = await file.save();
+    await this.photosService.syncFromDriveFileUpdate(ownerId, saved);
+    return this.toDto(saved);
+  }
+
+  async softDelete(ownerId: string, id: string) {
+    const item = await this.fileModel
+      .findOne({ _id: new Types.ObjectId(id), ownerId: new Types.ObjectId(ownerId), deletedAt: null })
+      .exec();
+    if (!item) throw new NotFoundException('File not found');
+    item.deletedAt = new Date();
+    await item.save();
+  }
+
+  async restore(ownerId: string, id: string) {
+    const item = await this.fileModel
+      .findOne({ _id: new Types.ObjectId(id), ownerId: new Types.ObjectId(ownerId), deletedAt: { $ne: null } })
+      .exec();
+    if (!item) throw new NotFoundException('File not found');
+    item.deletedAt = undefined;
+    await item.save();
+  }
+
+  async getDownload(ownerId: string, id: string): Promise<FileDocument> {
+    const file = await this.fileModel
+      .findOne({ _id: new Types.ObjectId(id), ownerId: new Types.ObjectId(ownerId), isFolder: false, deletedAt: null })
+      .exec();
+    if (!file) throw new NotFoundException('File not found');
+    if (!file.storageKey) throw new BadRequestException('Missing storage key');
+    return file;
+  }
+
+  async findOwnedById(ownerId: string, fileId: string): Promise<FileDocument> {
+    const file = await this.fileModel
+      .findOne({ _id: new Types.ObjectId(fileId), ownerId: new Types.ObjectId(ownerId) })
+      .exec();
+    if (!file) throw new NotFoundException('File not found');
+    return file;
+  }
+
+  toDto(file: FileDocument): FileItemDto {
+    return {
+      id: file._id.toString(),
+      ownerId: file.ownerId.toString(),
+      folderId: file.folderId?.toString(),
+      name: file.name,
+      mimeType: file.mimeType,
+      size: file.size,
+      storageKey: file.storageKey,
+      createdAt: file.createdAt,
+      updatedAt: file.updatedAt,
+      deletedAt: file.deletedAt,
+      isFolder: file.isFolder,
+      parentId: file.folderId?.toString(),
+      type: file.mimeType
+    } as FileItemDto;
+  }
+}

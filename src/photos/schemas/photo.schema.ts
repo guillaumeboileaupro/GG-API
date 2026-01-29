@@ -1,0 +1,66 @@
+import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
+import { Document, Types } from 'mongoose';
+
+export type PhotoDocument = Photo & Document;
+
+@Schema({ timestamps: true })
+export class Photo {
+  @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true })
+  ownerId!: Types.ObjectId;
+
+  @Prop({ type: Types.ObjectId, ref: 'FileItem', required: true, index: true })
+  fileId!: Types.ObjectId;
+
+  @Prop({ default: '' })
+  filename!: string;
+
+  @Prop({ default: '' })
+  originalName!: string;
+
+  @Prop({ default: '' })
+  mimeType!: string;
+
+  @Prop({ default: 0 })
+  size!: number;
+
+  @Prop({ default: '' })
+  path!: string;
+
+  @Prop({ default: false })
+  isDeleted!: boolean;
+
+  @Prop()
+  takenAt?: Date;
+
+  @Prop({ type: Object })
+  exif?: Record<string, unknown>;
+
+  @Prop()
+  width?: number;
+
+  @Prop()
+  height?: number;
+
+  @Prop({ default: '' })
+  description?: string;
+
+  @Prop({ default: '' })
+  locationName?: string;
+
+  @Prop()
+  locationLat?: number;
+
+  @Prop()
+  locationLng?: number;
+
+  @Prop({ default: '' })
+  locationPlaceId?: string;
+
+  @Prop({ default: false })
+  isFavorite?: boolean;
+
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+export const PhotoSchema = SchemaFactory.createForClass(Photo);
