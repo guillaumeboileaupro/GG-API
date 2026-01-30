@@ -8,7 +8,7 @@ import { appConfig } from '../common/config';
 import { GoogleMailAuthService } from './google.service';
 import { MailUpload, MailUploadDocument } from './schemas/mail-upload.schema';
 
-type GmailAttachment = { attachmentId: string; filename: string; mimeType?: string; size?: number };
+type GmailAttachment = { attachmentId: string; filename: string; mimeType?: string | null; size?: number };
 type MailAddressPayload = {
   to?: string[];
   cc?: string[];
@@ -37,9 +37,9 @@ type ModifyPayload = {
 };
 type GmailPart = {
   mimeType?: string | null;
-  filename?: string;
+  filename?: string | null;
   body?: { data?: string; attachmentId?: string; size?: number };
-  parts?: GmailPart[];
+  parts?: GmailPart[] | null;
 };
 
 @Injectable()
