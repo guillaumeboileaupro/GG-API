@@ -9,6 +9,7 @@ import { AuthService } from './auth.service';
 import { JwtStrategy } from './jwt.strategy';
 import { RefreshStrategy } from './refresh.strategy';
 import { RefreshToken, RefreshTokenSchema } from './schemas/refresh-token.schema';
+import { UserSession, UserSessionSchema } from './schemas/user-session.schema';
 
 @Module({
   imports: [
@@ -18,7 +19,10 @@ import { RefreshToken, RefreshTokenSchema } from './schemas/refresh-token.schema
       secret: appConfig.jwtSecret,
       signOptions: { expiresIn: appConfig.jwtExpiresIn }
     }),
-    MongooseModule.forFeature([{ name: RefreshToken.name, schema: RefreshTokenSchema }])
+    MongooseModule.forFeature([
+      { name: RefreshToken.name, schema: RefreshTokenSchema },
+      { name: UserSession.name, schema: UserSessionSchema }
+    ])
   ],
   controllers: [AuthController],
   providers: [AuthService, JwtStrategy, RefreshStrategy],

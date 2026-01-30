@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AuthSessionDto, MeDto } from 'personal-cloud-shared';
+import { Request } from 'express';
 import { CurrentUser } from '../common/current-user.decorator';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -13,22 +14,23 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('register')
-  async register(@Body() body: RegisterDto): Promise<AuthSessionDto> {
-    return this.authService.register(body);
+  async register(@Body() body: RegisterDto, @Req() req: Request): Promise<AuthSessionDto> {
+    return this.authService.register(body, { userAgent: req.headers['user-agent'], ip: req.ip });
   }
 
   @Post('login')
-  async login(@Body() body: LoginDto): Promise<AuthSessionDto> {
-    return this.authService.login(body);
+  async login(@Body() body: LoginDto, @Req() req: Request): Promise<AuthSessionDto> {
+    return this.authService.login(body, { userAgent: req.headers['user-agent'], ip: req.ip });
   }
 
   @UseGuards(RefreshAuthGuard)
   @Post('refresh')
   async refresh(
     @CurrentUser() user: { userId: string },
-    @Body() body: RefreshDto
+    @Body() body: RefreshDto,
+    @Req() req: Request
   ): Promise<AuthSessionDto> {
-    return this.authService.refresh(user.userId, body.refreshToken);
+    return this.authService.refresh(user.userId, body.refreshToken, { userAgent: req.headers['user-agent'], ip: req.ip });
   }
 
   @UseGuards(JwtAuthGuard)

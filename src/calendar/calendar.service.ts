@@ -137,7 +137,7 @@ export class CalendarService {
     if (payload.visibility !== undefined) event.visibility = payload.visibility;
     if (payload.attendees !== undefined) event.attendees = payload.attendees;
     if (payload.reminders !== undefined) event.reminders = payload.reminders;
-    if (payload.recurrence !== undefined) event.recurrence = payload.recurrence as any;
+    if (payload.recurrence !== undefined) event.recurrence = payload.recurrence as CalendarRecurrence;
     if (payload.notes !== undefined) event.notes = payload.notes;
 
     await event.save();
@@ -150,7 +150,7 @@ export class CalendarService {
   }
 
   async listNotes(userId: string, query: CalendarNotesQueryDto) {
-    const filter: any = { userId };
+    const filter: Record<string, unknown> = { userId };
 
     if (query.relatedDate) {
       const dayStart = this.startOfDay(this.normalizeDate(query.relatedDate));
@@ -237,7 +237,7 @@ export class CalendarService {
 
   async search(userId: string, q: string, from?: string, to?: string) {
     const regex = new RegExp(q, 'i');
-    const eventFilter: any = {
+    const eventFilter: Record<string, unknown> = {
       userId,
       $or: [{ title: regex }, { description: regex }, { location: regex }, { notes: regex }]
     };
@@ -246,7 +246,7 @@ export class CalendarService {
       eventFilter.endAt = { $gte: this.normalizeDate(from) };
     }
 
-    const noteFilter: any = {
+    const noteFilter: Record<string, unknown> = {
       userId,
       $or: [{ title: regex }, { content: regex }]
     };
@@ -283,7 +283,7 @@ export class CalendarService {
     }
   }
 
-  private serializeEvent(event: CalendarEvent & { _id: any }) {
+  private serializeEvent(event: CalendarEvent & { _id: Types.ObjectId }) {
     return {
       id: event._id.toString(),
       title: event.title,
@@ -302,7 +302,7 @@ export class CalendarService {
     };
   }
 
-  private expandOccurrences(event: CalendarEvent & { _id: any }, rangeStart: Date, rangeEnd: Date) {
+  private expandOccurrences(event: CalendarEvent & { _id: Types.ObjectId }, rangeStart: Date, rangeEnd: Date) {
     const occurrences: CalendarOccurrence[] = [];
     const startAt = new Date(event.startAt);
     const endAt = new Date(event.endAt);

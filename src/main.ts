@@ -14,6 +14,9 @@ async function bootstrap() {
     'http://app.localhost:18080',
     'http://app.localhost:18081'
   ];
+  if (appConfig.corsOrigin) {
+    allowedOrigins.push(appConfig.corsOrigin);
+  }
 
   app.enableCors({
     origin: (origin, callback) => {

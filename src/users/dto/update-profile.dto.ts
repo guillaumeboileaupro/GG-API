@@ -1,12 +1,27 @@
-import { IsOptional, IsString } from 'class-validator';
-import type { UpdateProfileRequestDto } from 'personal-cloud-shared';
+import { IsOptional, IsString, Length, Matches } from 'class-validator';
 
-export class UpdateProfileDto implements UpdateProfileRequestDto {
+export class UpdateProfileDto {
   @IsOptional()
   @IsString()
+  @Length(2, 80)
   displayName?: string;
 
   @IsOptional()
   @IsString()
+  @Matches(/^[a-zA-Z0-9_.-]+$/, { message: 'username_invalid' })
+  @Length(3, 30)
+  username?: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(0, 280)
+  bio?: string;
+
+  @IsOptional()
+  @IsString()
   avatarUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  avatarAssetId?: string;
 }

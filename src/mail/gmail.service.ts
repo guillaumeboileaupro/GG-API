@@ -9,6 +9,38 @@ import { GoogleMailAuthService } from './google.service';
 import { MailUpload, MailUploadDocument } from './schemas/mail-upload.schema';
 
 type GmailAttachment = { attachmentId: string; filename: string; mimeType?: string; size?: number };
+type MailAddressPayload = {
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  bodyText?: string;
+  bodyHtml?: string;
+  attachmentIds?: string[];
+};
+type ReplyPayload = MailAddressPayload & { messageId?: string; threadId?: string };
+type ForwardPayload = MailAddressPayload & { messageId: string };
+type ModifyPayload = {
+  action:
+    | 'markRead'
+    | 'markUnread'
+    | 'star'
+    | 'unstar'
+    | 'archive'
+    | 'trash'
+    | 'untrash'
+    | 'delete'
+    | 'applyLabels'
+    | 'removeLabels';
+  messageIds: string[];
+  labelIds?: string[];
+};
+type GmailPart = {
+  mimeType?: string;
+  filename?: string;
+  body?: { data?: string; attachmentId?: string; size?: number };
+  parts?: GmailPart[];
+};
 
 @Injectable()
 export class GmailService {
@@ -116,7 +148,7 @@ export class GmailService {
     return { id: thread.id!, messages };
   }
 
-  async send(ownerId: string, payload: any) {
+  async send(ownerId: string, payload: MailAddressPayload) {
     const { client, email } = await this.auth.getAuthorizedClient(ownerId);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const attachments = await this.loadUploads(ownerId, payload.attachmentIds, true);
@@ -137,7 +169,7 @@ export class GmailService {
     return resp.data;
   }
 
-  async reply(ownerId: string, payload: any) {
+  async reply(ownerId: string, payload: ReplyPayload) {
     const { client, email } = await this.auth.getAuthorizedClient(ownerId);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const message = payload.messageId
@@ -167,7 +199,7 @@ export class GmailService {
     return resp.data;
   }
 
-  async forward(ownerId: string, payload: any) {
+  async forward(ownerId: string, payload: ForwardPayload) {
     const { client, email } = await this.auth.getAuthorizedClient(ownerId);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const original = await gmail.users.messages.get({ userId: 'me', id: payload.messageId, format: 'full' });
@@ -192,7 +224,7 @@ export class GmailService {
     return resp.data;
   }
 
-  async modify(ownerId: string, payload: any) {
+  async modify(ownerId: string, payload: ModifyPayload) {
     const gmail = await this.getGmail(ownerId);
     const { action, messageIds, labelIds } = payload;
     const addLabels: string[] = [];
@@ -289,7 +321,7 @@ export class GmailService {
     };
   }
 
-  async createDraft(ownerId: string, payload: any) {
+  async createDraft(ownerId: string, payload: MailAddressPayload) {
     const { client, email } = await this.auth.getAuthorizedClient(ownerId);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const attachments = await this.loadUploads(ownerId, payload.attachmentIds, false);
@@ -307,7 +339,7 @@ export class GmailService {
     return resp.data;
   }
 
-  async updateDraft(ownerId: string, draftId: string, payload: any) {
+  async updateDraft(ownerId: string, draftId: string, payload: MailAddressPayload) {
     const { client, email } = await this.auth.getAuthorizedClient(ownerId);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const attachments = await this.loadUploads(ownerId, payload.attachmentIds, false);
@@ -409,7 +441,7 @@ function getHeader(headers: Array<{ name?: string | null; value?: string | null 
   return header?.value ?? '';
 }
 
-function hasAttachment(payload?: any) {
+function hasAttachment(payload?: GmailPart) {
   if (!payload) return false;
   const parts = payload.parts ?? [];
   for (const part of parts) {
@@ -419,12 +451,12 @@ function hasAttachment(payload?: any) {
   return false;
 }
 
-function extractBodies(payload?: any) {
+function extractBodies(payload?: GmailPart) {
   const attachments: GmailAttachment[] = [];
   let bodyText = '';
   let bodyHtml = '';
 
-  const walk = (part: any) => {
+  const walk = (part: GmailPart) => {
     if (!part) return;
     if (part.parts) {
       part.parts.forEach(walk);

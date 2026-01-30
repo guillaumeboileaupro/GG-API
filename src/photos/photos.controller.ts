@@ -81,7 +81,7 @@ export class PhotosController {
           cb(null, true);
           return;
         }
-        cb(new BadRequestException('Invalid file type') as any, false);
+        cb(new BadRequestException('Invalid file type') as unknown as Error, false);
       },
       limits: { fileSize: 20 * 1024 * 1024 }
     })

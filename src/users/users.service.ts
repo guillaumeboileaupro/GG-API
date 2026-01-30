@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { MeDto, UpdateProfileRequestDto, UserDto } from 'personal-cloud-shared';
@@ -40,11 +40,23 @@ export class UsersService {
     return user;
   }
 
-  async updateProfile(userId: string, body: UpdateProfileRequestDto): Promise<UserDto> {
+  async updateProfile(userId: string, body: UpdateProfileRequestDto & { username?: string; bio?: string; avatarAssetId?: string }): Promise<UserDto> {
     const user = await this.findById(userId);
 
     if (body.displayName !== undefined) user.displayName = body.displayName;
     if (body.avatarUrl !== undefined) user.avatarUrl = body.avatarUrl;
+    if (body.bio !== undefined) user.bio = body.bio;
+    if (body.avatarAssetId !== undefined) user.avatarAssetId = body.avatarAssetId;
+    if (body.username !== undefined) {
+      const normalized = body.username.trim();
+      if (normalized && normalized !== user.username) {
+        const existing = await this.userModel.findOne({ username: normalized, _id: { $ne: user._id } }).exec();
+        if (existing) {
+          throw new ConflictException('Username already in use');
+        }
+      }
+      user.username = normalized || undefined;
+    }
 
     const saved = await user.save();
     return this.toUserDto(saved);
@@ -56,7 +68,11 @@ export class UsersService {
       email: user.email,
       displayName: user.displayName,
       avatarUrl: user.avatarUrl,
-      role: user.role
+      role: user.role,
+      username: user.username,
+      bio: user.bio,
+      avatarAssetId: user.avatarAssetId,
+      lastLoginAt: user.lastLoginAt
     };
     return dto as unknown as UserDto;
   }
@@ -70,6 +86,10 @@ export class UsersService {
 
   async updatePasswordHash(userId: string, passwordHash: string): Promise<void> {
     await this.userModel.updateOne({ _id: new Types.ObjectId(userId) }, { passwordHash }).exec();
+  }
+
+  async updateLastLogin(userId: string, date: Date = new Date()): Promise<void> {
+    await this.userModel.updateOne({ _id: new Types.ObjectId(userId) }, { lastLoginAt: date }).exec();
   }
 
   async clearPasswordReset(userId: string): Promise<void> {

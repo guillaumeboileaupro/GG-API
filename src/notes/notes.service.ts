@@ -20,6 +20,39 @@ import { CreateNoteShareDto } from './dto/note-share.dto';
 import { CreateNoteRevisionDto } from './dto/note-revision.dto';
 import { appConfig } from '../common/config';
 
+type NoteSerializedInput = {
+  _id: Types.ObjectId;
+  title?: string;
+  content?: string;
+  contentType?: NoteContentType;
+  tags?: string[];
+  folderId?: Types.ObjectId | null;
+  isPinned?: boolean;
+  isFavorite?: boolean;
+  isArchived?: boolean;
+  deletedAt?: Date | null;
+  createdAt?: Date;
+  updatedAt?: Date;
+};
+
+type FolderSerializedInput = {
+  _id: Types.ObjectId;
+  name: string;
+  order?: number;
+  createdAt?: Date;
+  updatedAt?: Date;
+};
+
+type RevisionSerializedInput = {
+  _id: Types.ObjectId;
+  noteId: Types.ObjectId;
+  title?: string;
+  content?: string;
+  createdAt?: Date;
+};
+
+type SortSpec = Record<string, 1 | -1 | { $meta: 'textScore' }>;
+
 @Injectable()
 export class NotesService {
   constructor(
@@ -71,7 +104,7 @@ export class NotesService {
     return filter;
   }
 
-  private serializeNote(note: any) {
+  private serializeNote(note: NoteSerializedInput) {
     return {
       id: String(note._id),
       title: note.title ?? '',
@@ -88,7 +121,7 @@ export class NotesService {
     };
   }
 
-  private serializeFolder(folder: any) {
+  private serializeFolder(folder: FolderSerializedInput) {
     return {
       id: String(folder._id),
       name: folder.name,
@@ -98,7 +131,7 @@ export class NotesService {
     };
   }
 
-  private serializeRevision(rev: any) {
+  private serializeRevision(rev: RevisionSerializedInput) {
     return {
       id: String(rev._id),
       noteId: String(rev.noteId),
@@ -112,7 +145,7 @@ export class NotesService {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, query.pageSize ?? 50));
     const state = query.state ?? NoteState.Active;
-    const filter: Record<string, any> = this.buildStateFilter(userId, state);
+    const filter: Record<string, unknown> = this.buildStateFilter(userId, state);
 
     if (query.folderId) {
       filter.folderId = this.toObjectId(query.folderId);
@@ -126,7 +159,7 @@ export class NotesService {
     }
 
     const sortKey = query.sort ?? NoteSort.UpdatedAt;
-    let sort: Record<string, any> = { [sortKey]: -1 };
+    let sort: SortSpec = { [sortKey]: -1 };
     if (state === NoteState.Active && !query.q) {
       sort = { isPinned: -1, [sortKey]: -1 };
     }
@@ -262,7 +295,7 @@ export class NotesService {
       { $sort: { count: -1, _id: 1 } }
     ];
     const results = await this.noteModel.aggregate(pipeline).exec();
-    return results.map((row: any) => ({ tag: row._id, count: row.count }));
+    return results.map((row: { _id: string; count: number }) => ({ tag: row._id, count: row.count }));
   }
 
   async createRevision(userId: string, noteId: string, payload: CreateNoteRevisionDto) {

@@ -16,6 +16,7 @@ import { appConfig } from '../common/config';
 import { UsersService } from '../users/users.service';
 import { UserDocument } from '../users/schemas/user.schema';
 import { RefreshToken, RefreshTokenDocument } from './schemas/refresh-token.schema';
+import { UserSession, UserSessionDocument } from './schemas/user-session.schema';
 import { ResetPasswordDto } from './dto/auth-request.dto';
 
 const adminEmail = process.env.ADMIN_EMAIL ?? 'admin@example.com';
@@ -36,7 +37,8 @@ export class AuthService implements OnModuleInit {
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
-    @InjectModel(RefreshToken.name) private readonly refreshModel: Model<RefreshTokenDocument>
+    @InjectModel(RefreshToken.name) private readonly refreshModel: Model<RefreshTokenDocument>,
+    @InjectModel(UserSession.name) private readonly sessionModel: Model<UserSessionDocument>
   ) {}
 
   async onModuleInit() {
@@ -60,7 +62,7 @@ export class AuthService implements OnModuleInit {
   }
 
   
-  async register(payload: RegisterPayload): Promise<AuthSessionDto> {
+  async register(payload: RegisterPayload, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
     const existingUser = await this.usersService.findByEmail(payload.email);
     if (existingUser) {
       // Si l'utilisateur existe déjà et que le mot de passe correspond, on renvoie simplement une session.
@@ -68,7 +70,7 @@ export class AuthService implements OnModuleInit {
       if (!match) {
         throw new ConflictException('Email already in use');
       }
-      return this.buildAuthResponse(existingUser);
+      return this.buildAuthResponse(existingUser, meta);
     }
     const passwordHash = await bcrypt.hash(payload.password, 10);
     const user = await this.usersService.create({
@@ -76,11 +78,11 @@ export class AuthService implements OnModuleInit {
       passwordHash,
       role: payload.email.toLowerCase() === adminEmail.toLowerCase() ? 'admin' : 'user'
     });
-    return this.buildAuthResponse(user);
+    return this.buildAuthResponse(user, meta);
   }
 
   
-  async login(body: LoginRequestDto): Promise<AuthSessionDto> {
+  async login(body: LoginRequestDto, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
     const { email, password } = body;
     const user = await this.usersService.findByEmail(email);
     if (!user) {
@@ -92,10 +94,11 @@ export class AuthService implements OnModuleInit {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    return this.buildAuthResponse(user);
+    await this.usersService.updateLastLogin(user._id.toString());
+    return this.buildAuthResponse(user, meta);
   }
 
-  async refresh(userId: string, refreshToken: string): Promise<AuthSessionDto> {
+  async refresh(userId: string, refreshToken: string, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
     const storedTokens = await this.refreshModel
       .find({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } })
       .exec();
@@ -117,9 +120,12 @@ export class AuthService implements OnModuleInit {
 
     matched.revokedAt = new Date();
     await matched.save();
+    await this.sessionModel
+      .updateMany({ userId: new Types.ObjectId(userId), refreshTokenHash: matched.tokenHash }, { revokedAt: new Date() })
+      .exec();
 
     const user = await this.usersService.findById(userId);
-    return this.buildAuthResponse(user);
+    return this.buildAuthResponse(user, meta);
   }
 
   async getMe(userId: string): Promise<MeDto> {
@@ -127,7 +133,7 @@ export class AuthService implements OnModuleInit {
     return this.usersService.toMeDto(user);
   }
 
-  private async buildAuthResponse(user: UserDocument): Promise<AuthSessionDto> {
+  private async buildAuthResponse(user: UserDocument, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
     const payload = { sub: user._id.toString(), email: user.email, role: user.role };
     const accessToken = this.jwtService.sign(payload);
     const refreshToken = this.jwtService.sign(payload, {
@@ -140,6 +146,13 @@ export class AuthService implements OnModuleInit {
       userId: user._id,
       tokenHash: refreshHash,
       expiresAt: new Date(Date.now() + appConfig.refreshExpiresIn * 1000)
+    });
+    await this.sessionModel.create({
+      userId: user._id,
+      refreshTokenHash: refreshHash,
+      userAgent: meta?.userAgent,
+      ip: meta?.ip,
+      lastSeenAt: new Date()
     });
 
     const token: AuthTokenDto = {
@@ -201,7 +214,10 @@ export class AuthService implements OnModuleInit {
       console.log(`[reset] code ${user.email}: ${code} (expire ${expiresMinutes} min)`);
     }
 
-    const response: any = { ok: true, expiresInMinutes: expiresMinutes };
+    const response: { ok: true; expiresInMinutes: number; code?: string; resetUrl?: string } = {
+      ok: true,
+      expiresInMinutes: expiresMinutes
+    };
     if (appConfig.resetDebugReturnCode) {
       response.code = code;
       response.resetUrl = resetUrl;

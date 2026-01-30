@@ -32,5 +32,6 @@ export const appConfig = {
   smtpUser: process.env.SMTP_USER ?? "",
   smtpPass: process.env.SMTP_PASS ?? "",
   smtpSecure: (process.env.SMTP_SECURE ?? "false") === "true",
-  smtpFrom: process.env.SMTP_FROM ?? "no-reply@localhost"
+  smtpFrom: process.env.SMTP_FROM ?? "no-reply@localhost",
+  corsOrigin: process.env.CORS_ORIGIN ?? ""
 };

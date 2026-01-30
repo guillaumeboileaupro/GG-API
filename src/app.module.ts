@@ -15,6 +15,7 @@ import { SharesModule } from './shares/shares.module';
 import { WelcomeModule } from './welcome/welcome.module';
 import { CalendarModule } from './calendar/calendar.module';
 import { NotesModule } from './notes/notes.module';
+import { SettingsModule } from './settings/settings.module';
 
 @Module({
   imports: [
@@ -31,7 +32,8 @@ import { NotesModule } from './notes/notes.module';
     SharesModule,
     WelcomeModule,
     CalendarModule,
-    NotesModule
+    NotesModule,
+    SettingsModule
   ],
   providers: [AuthorizationService]
 })

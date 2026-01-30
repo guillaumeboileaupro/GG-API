@@ -14,8 +14,17 @@ export class User {
   @Prop({ required: true })
   displayName!: string;
 
+  @Prop({ unique: true, sparse: true, trim: true })
+  username?: string;
+
+  @Prop()
+  bio?: string;
+
   @Prop()
   avatarUrl?: string;
+
+  @Prop()
+  avatarAssetId?: string;
 
   @Prop({ required: true, enum: ['user', 'admin'], default: 'user' })
   role!: 'user' | 'admin'; 
@@ -40,6 +49,16 @@ export class User {
 
   @Prop()
   resetCodeExpiresAt?: Date;
+
+  @Prop()
+  lastLoginAt?: Date;
+
+  @Prop()
+  createdAt?: Date;
+
+  @Prop()
+  updatedAt?: Date;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
+UserSchema.index({ username: 1 }, { unique: true, sparse: true });

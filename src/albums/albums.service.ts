@@ -1,13 +1,13 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { Album } from './schemas/album.schema';
+import { Album, AlbumDocument } from './schemas/album.schema';
 import { Photo, PhotoDocument } from '../photos/schemas/photo.schema';
 
 @Injectable()
 export class AlbumsService {
   constructor(
-    @InjectModel(Album.name) private readonly albumModel: Model<Album>,
+    @InjectModel(Album.name) private readonly albumModel: Model<AlbumDocument>,
     @InjectModel(Photo.name) private readonly photoModel: Model<PhotoDocument>
   ) {}
 
@@ -80,14 +80,14 @@ export class AlbumsService {
     return this.toDto(saved);
   }
 
-  toDto(album: Album) {
+  toDto(album: AlbumDocument) {
     return {
-      id: (album as any)._id?.toString?.() ?? '',
+      id: album._id?.toString?.() ?? '',
       name: album.name,
       title: album.name,
       photoIds: album.photoIds?.map((id) => id.toString()) ?? [],
-      createdAt: (album as any).createdAt,
-      updatedAt: (album as any).updatedAt
+      createdAt: album.createdAt,
+      updatedAt: album.updatedAt
     };
   }
 }
