@@ -24,7 +24,7 @@ type NoteSerializedInput = {
   _id: Types.ObjectId;
   title?: string;
   content?: string;
-  contentType?: NoteContentType;
+  contentType?: string;
   tags?: string[];
   folderId?: Types.ObjectId | null;
   isPinned?: boolean;

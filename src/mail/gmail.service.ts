@@ -36,7 +36,7 @@ type ModifyPayload = {
   labelIds?: string[];
 };
 type GmailPart = {
-  mimeType?: string;
+  mimeType?: string | null;
   filename?: string;
   body?: { data?: string; attachmentId?: string; size?: number };
   parts?: GmailPart[];
@@ -441,7 +441,7 @@ function getHeader(headers: Array<{ name?: string | null; value?: string | null 
   return header?.value ?? '';
 }
 
-function hasAttachment(payload?: GmailPart) {
+function hasAttachment(payload?: GmailPart | null) {
   if (!payload) return false;
   const parts = payload.parts ?? [];
   for (const part of parts) {
@@ -451,7 +451,7 @@ function hasAttachment(payload?: GmailPart) {
   return false;
 }
 
-function extractBodies(payload?: GmailPart) {
+function extractBodies(payload?: GmailPart | null) {
   const attachments: GmailAttachment[] = [];
   let bodyText = '';
   let bodyHtml = '';
@@ -478,7 +478,9 @@ function extractBodies(payload?: GmailPart) {
       });
     }
   };
-  walk(payload);
+  if (payload) {
+    walk(payload);
+  }
   return { bodyText, bodyHtml, attachments };
 }
 
