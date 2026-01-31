@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { google } from 'googleapis';
+import { google, gmail_v1 } from 'googleapis';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { createReadStream, existsSync, mkdirSync, promises as fs } from 'fs';
@@ -8,7 +8,7 @@ import { appConfig } from '../common/config';
 import { GoogleMailAuthService } from './google.service';
 import { MailUpload, MailUploadDocument } from './schemas/mail-upload.schema';
 
-type GmailAttachment = { attachmentId: string; filename: string; mimeType?: string | null; size?: number };
+type GmailAttachment = { attachmentId: string; filename: string; mimeType?: string | null; size?: number | null };
 type MailAddressPayload = {
   to?: string[];
   cc?: string[];
@@ -35,13 +35,6 @@ type ModifyPayload = {
   messageIds: string[];
   labelIds?: string[];
 };
-type GmailPart = {
-  mimeType?: string | null;
-  filename?: string | null;
-  body?: { data?: string; attachmentId?: string; size?: number };
-  parts?: GmailPart[] | null;
-};
-
 @Injectable()
 export class GmailService {
   constructor(
@@ -441,7 +434,7 @@ function getHeader(headers: Array<{ name?: string | null; value?: string | null 
   return header?.value ?? '';
 }
 
-function hasAttachment(payload?: GmailPart | null) {
+function hasAttachment(payload?: gmail_v1.Schema$MessagePart | null) {
   if (!payload) return false;
   const parts = payload.parts ?? [];
   for (const part of parts) {
@@ -451,12 +444,12 @@ function hasAttachment(payload?: GmailPart | null) {
   return false;
 }
 
-function extractBodies(payload?: GmailPart | null) {
+function extractBodies(payload?: gmail_v1.Schema$MessagePart | null) {
   const attachments: GmailAttachment[] = [];
   let bodyText = '';
   let bodyHtml = '';
 
-  const walk = (part: GmailPart) => {
+  const walk = (part: gmail_v1.Schema$MessagePart) => {
     if (!part) return;
     if (part.parts) {
       part.parts.forEach(walk);

@@ -53,6 +53,7 @@ import { RawDevelopService } from './raw-develop.service';
     },
     PhotosService,
     RawDevelopService
-  ]
+  ],
+  exports: [PhotosService]
 })
 export class PhotosModule {}

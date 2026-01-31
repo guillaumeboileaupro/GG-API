@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
 import { createReadStream, existsSync, mkdirSync, promises as fs } from 'fs';
@@ -24,7 +24,7 @@ import { THUMBNAIL_QUEUE } from './photos.constants';
 export class PhotosService {
   constructor(
     @InjectModel(Photo.name) private readonly photoModel: Model<PhotoDocument>,
-    private readonly driveService: DriveService,
+    @Inject(forwardRef(() => DriveService)) private readonly driveService: DriveService,
     private readonly albumsService: AlbumsService,
     @Inject(THUMBNAIL_QUEUE) private readonly thumbnailQueue: Queue
   ) {}

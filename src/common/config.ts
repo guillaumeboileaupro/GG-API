@@ -2,7 +2,13 @@ import * as dotenv from "dotenv";
 import * as path from "path";
 
 const envName = process.env.NODE_ENV === "production" ? ".env.production" : ".env.local";
-dotenv.config({ path: path.resolve(process.cwd(), envName) });
+const shouldLoadEnv =
+  !process.env.MONGO_URI &&
+  !process.env.REDIS_HOST &&
+  !process.env.SKIP_DOTENV;
+if (shouldLoadEnv) {
+  dotenv.config({ path: path.resolve(process.cwd(), envName) });
+}
 
 export const appConfig = {
   nodeEnv: process.env.NODE_ENV ?? 'local',

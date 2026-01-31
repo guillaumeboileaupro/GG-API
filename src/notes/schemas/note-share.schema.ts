@@ -18,7 +18,7 @@ export class NoteShare {
   @Prop({ default: 'link' })
   visibility!: NoteShareVisibility;
 
-  @Prop()
+  @Prop({ type: Date, default: null })
   expiresAt?: Date | null;
 
   createdAt?: Date;

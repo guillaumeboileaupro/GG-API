@@ -33,7 +33,7 @@ export class Note {
   @Prop({ default: false })
   isArchived!: boolean;
 
-  @Prop()
+  @Prop({ type: Date, default: null })
   deletedAt?: Date | null;
 
   createdAt?: Date;
