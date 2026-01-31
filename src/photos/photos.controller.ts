@@ -11,7 +11,8 @@ import {
   Res,
   UseGuards,
   UseInterceptors,
-  UploadedFiles
+  UploadedFiles,
+  StreamableFile,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { FilesInterceptor } from '@nestjs/platform-express';
@@ -20,8 +21,7 @@ import { randomUUID } from 'crypto';
 import { extname } from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import { Response } from 'express';
-import { StreamableFile } from '@nestjs/common';
-import { PaginatedResponseDto, PhotoDto } from 'personal-cloud-shared';
+import type { PaginatedResponseDto, PhotoDto } from 'personal-cloud-shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { appConfig } from '../common/config';
