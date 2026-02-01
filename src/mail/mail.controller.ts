@@ -52,8 +52,12 @@ export class MailController {
 
   @Get('google/callback')
   async googleCallback(@Query('code') code: string, @Query('state') state: string, @Res() res: Response) {
-    await this.googleAuth.handleCallback(code, state);
-    return res.redirect(`${appConfig.baseUrl}/mail`);
+    try {
+      await this.googleAuth.handleCallback(code, state);
+      return res.redirect(`${appConfig.appPublicUrl}/auth/google/callback?status=ok`);
+    } catch {
+      return res.redirect(`${appConfig.appPublicUrl}/auth/google/callback?status=error`);
+    }
   }
 
   @Get('csrf')
