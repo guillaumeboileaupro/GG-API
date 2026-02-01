@@ -2,7 +2,7 @@ import { ConflictException, Injectable, OnModuleInit, UnauthorizedException, Bad
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import * as bcrypt from 'bcrypt';
+import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes, randomInt } from 'crypto';
 import * as nodemailer from 'nodemailer';
 import {

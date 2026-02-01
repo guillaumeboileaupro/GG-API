@@ -26,7 +26,7 @@ ENV NODE_ENV=production
 COPY --from=build /workspace/personal-cloud-shared/package.json /workspace/personal-cloud-shared/package.json
 COPY --from=build /workspace/personal-cloud-shared/dist /workspace/personal-cloud-shared/dist
 COPY personal-cloud-api/package*.json ./
-RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev; fi
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev --ignore-scripts; else npm install --omit=dev --ignore-scripts; fi
 
 COPY --from=build /workspace/personal-cloud-api/dist ./dist
 
