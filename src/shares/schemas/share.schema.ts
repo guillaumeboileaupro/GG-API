@@ -9,19 +9,35 @@ export class Share {
   token!: string;
 
   @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true })
-  ownerId!: Types.ObjectId;
+  ownerUserId!: Types.ObjectId;
 
   @Prop({ required: true })
-  targetType!: 'file' | 'photo';
+  targetType!: 'asset' | 'album' | 'note' | 'note_page' | 'cv' | 'calendar_event';
 
-  @Prop({ type: Types.ObjectId, required: true })
-  targetId!: Types.ObjectId;
+  @Prop({ type: String, required: true })
+  targetId!: string;
+
+  @Prop({ default: 'link' })
+  visibility!: 'link' | 'private';
+
+  @Prop()
+  expiresAt?: Date | null;
+
+  @Prop()
+  revokedAt?: Date | null;
 
   @Prop({ default: true })
-  isPublic!: boolean;
+  allowDownload!: boolean;
+
+  @Prop({ default: true })
+  allowPreview!: boolean;
 
   createdAt?: Date;
   updatedAt?: Date;
 }
 
 export const ShareSchema = SchemaFactory.createForClass(Share);
+ShareSchema.index({ token: 1 }, { unique: true });
+ShareSchema.index({ ownerUserId: 1, createdAt: -1 });
+ShareSchema.index({ expiresAt: 1 });
+ShareSchema.index({ revokedAt: 1 });

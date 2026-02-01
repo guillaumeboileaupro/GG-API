@@ -14,7 +14,7 @@ import {
   Min,
   ValidateNested
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 export enum CalendarVisibility {
   Private = 'private',
@@ -193,13 +193,16 @@ export class UpdateCalendarEventDto {
 export class CalendarEventsQueryDto {
   @IsOptional()
   @IsDateString()
+  @Transform(({ value }) => (value === '' ? undefined : value))
   from?: string;
 
   @IsOptional()
   @IsDateString()
+  @Transform(({ value }) => (value === '' ? undefined : value))
   to?: string;
 
   @IsOptional()
   @IsEnum(CalendarView)
+  @Transform(({ value }) => (value === '' ? undefined : value))
   view?: CalendarView;
 }

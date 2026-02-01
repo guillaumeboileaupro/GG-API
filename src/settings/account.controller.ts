@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Patch, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -10,6 +10,7 @@ import { FileItem, FileDocument } from '../drive/schemas/file.schema';
 import { ExportService } from './export.service';
 import { AccountService } from './account.service';
 import { DeleteAccountDto } from './dto/security.dto';
+import { SetAvatarDto } from './dto/account.dto';
 
 @ApiTags('account')
 @ApiBearerAuth()
@@ -30,8 +31,11 @@ export class AccountController {
       id: me._id.toString(),
       email: me.email,
       displayName: me.displayName,
+      firstName: me.firstName,
+      lastName: me.lastName,
       username: me.username,
       bio: me.bio,
+      avatarUrl: me.avatarUrl,
       avatarAssetId: me.avatarAssetId,
       createdAt: me.createdAt,
       lastLoginAt: me.lastLoginAt
@@ -44,12 +48,17 @@ export class AccountController {
   }
 
   @Post('me/avatar')
-  async setAvatar(@CurrentUser() user: { userId: string }, @Body() body: { avatarAssetId: string }) {
+  async setAvatar(@CurrentUser() user: { userId: string }, @Body() body: SetAvatarDto) {
     const asset = await this.fileModel
-      .findOne({ _id: new Types.ObjectId(body.avatarAssetId), ownerId: new Types.ObjectId(user.userId), isFolder: false })
+      .findOne({
+        _id: new Types.ObjectId(body.avatarAssetId),
+        ownerId: new Types.ObjectId(user.userId),
+        isFolder: false,
+        deletedAt: { $exists: false }
+      })
       .exec();
     if (!asset) {
-      return { ok: false };
+      throw new ForbiddenException('Avatar asset not owned');
     }
     return this.usersService.updateProfile(user.userId, { avatarAssetId: body.avatarAssetId });
   }
@@ -62,7 +71,7 @@ export class AccountController {
   @Delete('account')
   async deleteAccount(@CurrentUser() user: { userId: string }, @Body() body: DeleteAccountDto) {
     if (body.confirm !== 'DELETE') {
-      return { ok: false };
+      throw new BadRequestException('Invalid confirmation');
     }
     await this.fileModel.updateMany({ ownerId: new Types.ObjectId(user.userId) }, { deletedAt: new Date() }).exec();
     return this.accountService.hardDeleteAccount(user.userId);

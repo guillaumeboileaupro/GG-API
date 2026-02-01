@@ -1,17 +1,18 @@
-import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AuthSessionDto, MeDto } from 'personal-cloud-shared';
 import { Request } from 'express';
 import { CurrentUser } from '../common/current-user.decorator';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
-import { RefreshAuthGuard } from './refresh-auth.guard';
+import { JwtService } from '@nestjs/jwt';
 import { ForgotPasswordRequestDto, LoginDto, RefreshDto, RegisterDto, ResetPasswordDto } from './dto/auth-request.dto';
+import { JwtPayload } from './jwt.strategy';
 
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly authService: AuthService, private readonly jwtService: JwtService) {}
 
   @Post('register')
   async register(@Body() body: RegisterDto, @Req() req: Request): Promise<AuthSessionDto> {
@@ -23,14 +24,19 @@ export class AuthController {
     return this.authService.login(body, { userAgent: req.headers['user-agent'], ip: req.ip });
   }
 
-  @UseGuards(RefreshAuthGuard)
   @Post('refresh')
   async refresh(
-    @CurrentUser() user: { userId: string },
     @Body() body: RefreshDto,
     @Req() req: Request
   ): Promise<AuthSessionDto> {
-    return this.authService.refresh(user.userId, body.refreshToken, { userAgent: req.headers['user-agent'], ip: req.ip });
+    if (!body.refreshToken) {
+      throw new UnauthorizedException('Missing refresh token');
+    }
+    const decoded = this.jwtService.decode(body.refreshToken) as JwtPayload | null;
+    if (!decoded?.sub) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+    return this.authService.refresh(decoded.sub, body.refreshToken, { userAgent: req.headers['user-agent'], ip: req.ip });
   }
 
   @UseGuards(JwtAuthGuard)

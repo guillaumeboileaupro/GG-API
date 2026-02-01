@@ -1,27 +1,37 @@
-import { Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsEnum, IsOptional, IsString } from 'class-validator';
+
+export enum ShareTargetType {
+  Asset = 'asset',
+  Album = 'album',
+  Note = 'note',
+  NotePage = 'note_page',
+  Cv = 'cv',
+  CalendarEvent = 'calendar_event'
+}
+
+export enum ShareVisibility {
+  Link = 'link',
+  Private = 'private'
+}
 
 export class CreateShareDto {
-  @IsOptional()
+  @IsEnum(ShareTargetType)
+  targetType!: ShareTargetType;
+
   @IsString()
-  resourceId?: string;
+  targetId!: string;
 
   @IsOptional()
-  @IsIn(['file', 'photo'])
-  resourceType?: 'file' | 'photo';
+  @IsEnum(ShareVisibility)
+  visibility?: ShareVisibility;
 
-  @IsOptional()
-  @IsString()
-  targetId?: string;
-
-  @IsOptional()
-  @IsIn(['file', 'photo'])
-  targetType?: 'file' | 'photo';
-
-  @Type(() => Boolean)
   @IsOptional()
   @IsBoolean()
-  isPublic?: boolean;
+  allowDownload?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  allowPreview?: boolean;
 
   @IsOptional()
   @IsString()

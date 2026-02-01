@@ -16,6 +16,7 @@ import { WelcomeModule } from './welcome/welcome.module';
 import { CalendarModule } from './calendar/calendar.module';
 import { NotesModule } from './notes/notes.module';
 import { SettingsModule } from './settings/settings.module';
+import { HealthModule } from './health/health.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { SettingsModule } from './settings/settings.module';
     AlbumsModule,
     SharesModule,
     WelcomeModule,
+    HealthModule,
     CalendarModule,
     NotesModule,
     SettingsModule

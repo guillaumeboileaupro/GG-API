@@ -23,6 +23,9 @@ export class UsersService {
       email: input.email,
       passwordHash: input.passwordHash,
       displayName: input.displayName,
+      firstName: input.firstName,
+      lastName: input.lastName,
+      phone: input.phone,
       role: input.role ?? 'user'
     });
     return created.save();
@@ -40,13 +43,17 @@ export class UsersService {
     return user;
   }
 
-  async updateProfile(userId: string, body: UpdateProfileRequestDto & { username?: string; bio?: string; avatarAssetId?: string }): Promise<UserDto> {
+  async updateProfile(
+    userId: string,
+    body: UpdateProfileRequestDto & { username?: string; bio?: string; avatarAssetId?: string }
+  ): Promise<UserDto> {
     const user = await this.findById(userId);
 
     if (body.displayName !== undefined) user.displayName = body.displayName;
     if (body.avatarUrl !== undefined) user.avatarUrl = body.avatarUrl;
     if (body.bio !== undefined) user.bio = body.bio;
     if (body.avatarAssetId !== undefined) user.avatarAssetId = body.avatarAssetId;
+    if (body.firstName !== undefined) user.firstName = body.firstName;
     if (body.username !== undefined) {
       const normalized = body.username.trim();
       if (normalized && normalized !== user.username) {
@@ -68,6 +75,7 @@ export class UsersService {
       email: user.email,
       displayName: user.displayName,
       avatarUrl: user.avatarUrl,
+      firstName: user.firstName,
       role: user.role,
       username: user.username,
       bio: user.bio,

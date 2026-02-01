@@ -29,7 +29,7 @@ export class AccountService {
       this.refreshModel.updateMany({ userId: id }, { revokedAt: new Date() }).exec(),
       this.noteModel.deleteMany({ userId: id }).exec(),
       this.eventModel.deleteMany({ userId: id }).exec(),
-      this.shareModel.deleteMany({ ownerId: id }).exec()
+      this.shareModel.deleteMany({ ownerUserId: id }).exec()
     ]);
     await this.userModel.deleteOne({ _id: id }).exec();
     return { ok: true };

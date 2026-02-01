@@ -13,11 +13,11 @@ if (shouldLoadEnv) {
 export const appConfig = {
   nodeEnv: process.env.NODE_ENV ?? 'local',
   port: parseInt(process.env.PORT ?? "3000", 10),
-  mongoUri: process.env.MONGO_URI ?? "mongodb://mongo:27017/personal_cloud",
+  mongoUri: process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/personal_cloud",
   jwtSecret: process.env.JWT_SECRET ?? "change_me",
   // Use numeric seconds to avoid jwt library treating a string as milliseconds.
   jwtExpiresIn: parseInt(process.env.JWT_EXPIRES_IN ?? "86400", 10),
-  refreshSecret: process.env.REFRESH_SECRET ?? "change_me_too",
+  refreshSecret: process.env.JWT_REFRESH_SECRET ?? process.env.REFRESH_SECRET ?? "change_me_too",
   // Same here: keep refresh duration in seconds.
   refreshExpiresIn: parseInt(process.env.REFRESH_EXPIRES_IN ?? "604800", 10),
   sessionSecret: process.env.SESSION_SECRET ?? "change_me_session",

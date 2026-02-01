@@ -1,12 +1,10 @@
-import { BadRequestException, Body, Controller, Get, Param, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Response } from 'express';
-import { createReadStream, promises as fs } from 'fs';
-import { StreamableFile } from '@nestjs/common';
-import { appConfig } from '../common/config';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { CreateShareDto } from './dto/create-share.dto';
+import { PatchShareDto } from './dto/patch-share.dto';
+import { ListSharesDto } from './dto/list-shares.dto';
 import { SharesService } from './shares.service';
 
 @ApiTags('shares')
@@ -14,32 +12,35 @@ import { SharesService } from './shares.service';
 export class SharesController {
   constructor(private readonly sharesService: SharesService) {}
 
+  @Get()
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  async list(@CurrentUser() user: { userId: string }, @Query() query: ListSharesDto) {
+    return this.sharesService.listShares(user.userId, query);
+  }
+
   @Post()
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  async create(
+  async create(@CurrentUser() user: { userId: string }, @Body() body: CreateShareDto) {
+    return this.sharesService.createShare(user.userId, body);
+  }
+
+  @Patch(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  async patch(
     @CurrentUser() user: { userId: string },
-    @Body() body: CreateShareDto
+    @Param('id') id: string,
+    @Body() body: PatchShareDto
   ) {
-    const targetType = body.targetType || body.resourceType;
-    const targetId = body.targetId || body.resourceId;
-    if (!targetType || !targetId) {
-      throw new BadRequestException('targetType/targetId required');
-    }
-    return this.sharesService.createShare(user.userId, targetType, targetId, body.isPublic ?? true);
+    return this.sharesService.patchShare(user.userId, id, body);
   }
 
-  @Get(':token')
-  async resolve(@Param('token') token: string) {
-    return this.sharesService.resolvePublicShare(token);
-  }
-
-  @Get(':token/file')
-  async file(@Param('token') token: string, @Res({ passthrough: true }) res: Response) {
-    const { filePath, mimeType } = await this.sharesService.getSharedFile(token);
-    const fullPath = `${appConfig.storageBasePath}/${filePath}`;
-    await fs.access(fullPath);
-    res.setHeader('Content-Type', mimeType);
-    return new StreamableFile(createReadStream(fullPath));
+  @Delete(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  async revoke(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.sharesService.revokeShare(user.userId, id);
   }
 }

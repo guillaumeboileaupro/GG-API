@@ -64,7 +64,15 @@ export class DriveService {
       ownerId: new Types.ObjectId(ownerId),
       isFolder: false
     };
-    if (params.folderId) filter.folderId = new Types.ObjectId(params.folderId);
+    if (params.folderId) {
+      const normalized = params.folderId.trim();
+      if (normalized && normalized !== 'root') {
+        if (!Types.ObjectId.isValid(normalized)) {
+          throw new BadRequestException('Invalid folderId');
+        }
+        filter.folderId = new Types.ObjectId(normalized);
+      }
+    }
     if (params.search) filter.name = { $regex: params.search, $options: 'i' };
     if (params.trashed) filter.deletedAt = { $ne: null };
     if (!params.trashed) filter.deletedAt = null;
@@ -94,7 +102,15 @@ export class DriveService {
       ownerId: new Types.ObjectId(ownerId),
       isFolder: true
     };
-    if (params.parentId) filter.folderId = new Types.ObjectId(params.parentId);
+    if (params.parentId) {
+      const normalized = params.parentId.trim();
+      if (normalized && normalized !== 'root') {
+        if (!Types.ObjectId.isValid(normalized)) {
+          throw new BadRequestException('Invalid parentId');
+        }
+        filter.folderId = new Types.ObjectId(normalized);
+      }
+    }
     if (params.search) filter.name = { $regex: params.search, $options: 'i' };
     if (params.trashed) filter.deletedAt = { $ne: null };
     if (!params.trashed) filter.deletedAt = null;

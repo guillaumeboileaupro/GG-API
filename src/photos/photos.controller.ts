@@ -172,6 +172,13 @@ export class PhotosController {
     @Param('id') id: string,
     @Body() body: PhotoShareDto
   ) {
-    return this.sharesService.createPhotoShare(user.userId, id, body.isPublic);
+    const photo = await this.photosService.findOwned(user.userId, id);
+    return this.sharesService.createShare(user.userId, {
+      targetType: 'asset',
+      targetId: photo.fileId.toString(),
+      visibility: body.isPublic ? 'link' : 'private',
+      allowDownload: body.isPublic,
+      allowPreview: body.isPublic
+    });
   }
 }

@@ -1,5 +1,7 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { IsInt, IsISO8601, IsOptional, Max, Min } from 'class-validator';
+
+const emptyToUndefined = (value: unknown) => (value === '' ? undefined : value);
 
 export class PhotoTimelineQueryDto {
   @IsOptional()
@@ -12,14 +14,16 @@ export class PhotoTimelineQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(100)
+  @Max(200)
   pageSize?: number;
 
   @IsOptional()
   @IsISO8601()
+  @Transform(({ value }) => emptyToUndefined(value))
   fromDate?: string;
 
   @IsOptional()
   @IsISO8601()
+  @Transform(({ value }) => emptyToUndefined(value))
   toDate?: string;
 }
