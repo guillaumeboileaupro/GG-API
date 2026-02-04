@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { appConfig } from '../common/config';
+import { UsersService } from '../users/users.service';
+
+const adminEmail = (process.env.ADMIN_EMAIL || '').trim() || 'guillaume.boileaupro@gmail.com';
+const adminEmailNormalized = adminEmail.toLowerCase();
 
 export interface JwtPayload {
   sub: string;
@@ -11,7 +15,7 @@ export interface JwtPayload {
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor() {
+  constructor(private readonly usersService: UsersService) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
@@ -19,7 +23,22 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  validate(payload: JwtPayload) {
-    return { userId: payload.sub, email: payload.email, role: payload.role };
+  async validate(payload: JwtPayload) {
+    try {
+      const user = await this.usersService.findById(payload.sub);
+      const email = (user.email || '').toLowerCase();
+      if (email && adminEmailNormalized && email === adminEmailNormalized) {
+        if (user.role !== 'admin') {
+          user.role = 'admin';
+          await user.save();
+        }
+      } else if (user.role === 'admin') {
+        user.role = 'user';
+        await user.save();
+      }
+      return { userId: user._id.toString(), email: user.email, role: user.role };
+    } catch {
+      return { userId: payload.sub, email: payload.email, role: payload.role };
+    }
   }
 }

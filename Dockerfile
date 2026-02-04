@@ -23,6 +23,10 @@ WORKDIR /workspace/personal-cloud-api
 
 ENV NODE_ENV=production
 
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends bash docker.io docker-compose iproute2 procps \
+  && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build /workspace/personal-cloud-shared/package.json /workspace/personal-cloud-shared/package.json
 COPY --from=build /workspace/personal-cloud-shared/dist /workspace/personal-cloud-shared/dist
 COPY personal-cloud-api/package*.json ./
