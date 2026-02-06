@@ -14,10 +14,10 @@ export class NotePage {
   @Prop({ default: 'Sans titre' })
   title!: string;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   icon?: string | null;
 
-  @Prop({ default: null })
+  @Prop({ type: String, default: null })
   coverUrl?: string | null;
 
   @Prop({ default: false })

@@ -14,7 +14,6 @@ import { AccountService } from './account.service';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { Note, NoteSchema } from '../notes/schemas/note.schema';
 import { CalendarEvent, CalendarEventSchema } from '../calendar/schemas/calendar-event.schema';
-import { Share, ShareSchema } from '../shares/schemas/share.schema';
 import { FileItem, FileSchema } from '../drive/schemas/file.schema';
 
 @Module({
@@ -27,7 +26,6 @@ import { FileItem, FileSchema } from '../drive/schemas/file.schema';
       { name: User.name, schema: UserSchema },
       { name: Note.name, schema: NoteSchema },
       { name: CalendarEvent.name, schema: CalendarEventSchema },
-      { name: Share.name, schema: ShareSchema },
       { name: FileItem.name, schema: FileSchema }
     ])
   ],

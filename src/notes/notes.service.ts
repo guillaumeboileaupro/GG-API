@@ -1,10 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, PipelineStage } from 'mongoose';
-import { randomBytes } from 'crypto';
 import { Note, NoteDocument } from './schemas/note.schema';
 import { NoteFolder, NoteFolderDocument } from './schemas/note-folder.schema';
-import { NoteShare, NoteShareDocument } from './schemas/note-share.schema';
 import { NoteRevision, NoteRevisionDocument } from './schemas/note-revision.schema';
 import {
   CreateNoteDto,
@@ -16,9 +14,7 @@ import {
   UpdateNoteDto
 } from './dto/note.dto';
 import { CreateNoteFolderDto, UpdateNoteFolderDto } from './dto/note-folder.dto';
-import { CreateNoteShareDto } from './dto/note-share.dto';
 import { CreateNoteRevisionDto } from './dto/note-revision.dto';
-import { appConfig } from '../common/config';
 
 type NoteSerializedInput = {
   _id: Types.ObjectId;
@@ -60,8 +56,6 @@ export class NotesService {
     private readonly noteModel: Model<NoteDocument>,
     @InjectModel(NoteFolder.name)
     private readonly folderModel: Model<NoteFolderDocument>,
-    @InjectModel(NoteShare.name)
-    private readonly shareModel: Model<NoteShareDocument>,
     @InjectModel(NoteRevision.name)
     private readonly revisionModel: Model<NoteRevisionDocument>
   ) {}
@@ -329,43 +323,5 @@ export class NotesService {
     return this.serializeNote(note.toObject());
   }
 
-  async createShare(userId: string, noteId: string, payload: CreateNoteShareDto) {
-    const note = await this.noteModel.findOne({ _id: noteId, userId: this.toObjectId(userId), deletedAt: null }).lean();
-    if (!note) throw new NotFoundException('Note not found');
-    const token = randomBytes(16).toString('hex');
-    const created = await this.shareModel.create({
-      ownerUserId: this.toObjectId(userId),
-      noteId: this.toObjectId(noteId),
-      token,
-      visibility: payload.visibility ?? 'link',
-      expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null
-    });
-    const url = `${appConfig.baseUrl}/public/notes/${token}`;
-    return {
-      id: String(created._id),
-      noteId: String(created.noteId),
-      token: created.token,
-      visibility: created.visibility,
-      expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null,
-      url,
-      createdAt: created.createdAt ? created.createdAt.toISOString() : undefined
-    };
-  }
-
-  async deleteShare(userId: string, id: string) {
-    const result = await this.shareModel.deleteOne({ _id: id, ownerUserId: this.toObjectId(userId) });
-    if (!result.deletedCount) throw new NotFoundException('Share not found');
-  }
-
-  async getPublicNoteByToken(token: string) {
-    const share = await this.shareModel.findOne({ token }).lean();
-    if (!share) throw new NotFoundException('Share not found');
-    if (share.visibility === 'private') throw new NotFoundException('Share not found');
-    if (share.expiresAt && new Date(share.expiresAt).getTime() < Date.now()) {
-      throw new NotFoundException('Share expired');
-    }
-    const note = await this.noteModel.findOne({ _id: share.noteId, deletedAt: null }).lean();
-    if (!note) throw new NotFoundException('Note not found');
-    return this.serializeNote(note);
-  }
+  // Sharing handled via /shares
 }

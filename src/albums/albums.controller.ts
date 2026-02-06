@@ -1,9 +1,10 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
-import { AddPhotosDto } from './dto/add-photos.dto';
 import { CreateAlbumDto } from './dto/create-album.dto';
+import { AddAlbumImagesDto } from './dto/add-album-images.dto';
+import { UpdateAlbumDto } from './dto/update-album.dto';
 import { AlbumsService } from './albums.service';
 
 @ApiTags('albums')
@@ -20,25 +21,38 @@ export class AlbumsController {
 
   @Post()
   async create(@CurrentUser() user: { userId: string }, @Body() body: CreateAlbumDto) {
-    const name = body.name || body.title || '';
-    return this.albumsService.create(user.userId, name.trim());
+    return this.albumsService.create(user.userId, body);
   }
 
-  @Post(':id/photos')
-  async addPhotos(
-    @CurrentUser() user: { userId: string },
-    @Param('id') id: string,
-    @Body() body: AddPhotosDto
-  ) {
-    return this.albumsService.addPhotos(user.userId, id, body.photoIds);
+  @Get(':id')
+  async get(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.albumsService.getAlbum(user.userId, id);
   }
 
-  @Post(':id/items')
-  async addItems(
+  @Patch(':id')
+  async update(
     @CurrentUser() user: { userId: string },
     @Param('id') id: string,
-    @Body() body: AddPhotosDto
+    @Body() body: UpdateAlbumDto
   ) {
-    return this.albumsService.addPhotos(user.userId, id, body.photoIds);
+    return this.albumsService.update(user.userId, id, body);
+  }
+
+  @Post(':id/images')
+  async addImages(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Body() body: AddAlbumImagesDto
+  ) {
+    return this.albumsService.addImages(user.userId, id, body.imageIds);
+  }
+
+  @Delete(':id/images/:imageId')
+  async removeImage(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Param('imageId') imageId: string
+  ) {
+    return this.albumsService.removeImage(user.userId, id, imageId);
   }
 }

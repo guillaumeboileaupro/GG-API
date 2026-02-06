@@ -21,16 +21,26 @@ import { randomUUID } from 'crypto';
 import { extname } from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import { Response } from 'express';
-import type { PaginatedResponseDto, PhotoDto } from 'personal-cloud-shared';
+import type { PaginatedResponseDto, PhotoDto, PhotoScanResultDto } from 'personal-cloud-shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
-import { appConfig } from '../common/config';
+import { resolveStorageDir } from '../common/storage-path';
+import { resolveStorageVolume } from '../common/storage-volumes';
 import { CreatePhotoDto } from './dto/create-photo.dto';
 import { PhotoTimelineQueryDto } from './dto/photo-timeline.dto';
-import { PhotoShareDto } from './dto/photo-share.dto';
 import { UpdatePhotoDto } from './dto/update-photo.dto';
 import { PhotosService } from './photos.service';
-import { SharesService } from '../shares/shares.service';
+
+type VolumeRequest = {
+  body?: { volumeId?: string };
+  query?: { volumeId?: string | string[] };
+};
+
+const resolveVolumeFromRequest = (req: VolumeRequest) => {
+  const raw = req.body?.volumeId ?? req.query?.volumeId;
+  const volumeId = Array.isArray(raw) ? raw[0] : raw;
+  return resolveStorageVolume(typeof volumeId === 'string' ? volumeId : undefined);
+};
 
 @ApiTags('photos')
 @ApiBearerAuth()
@@ -38,8 +48,7 @@ import { SharesService } from '../shares/shares.service';
 @Controller('photos')
 export class PhotosController {
   constructor(
-    private readonly photosService: PhotosService,
-    private readonly sharesService: SharesService
+    private readonly photosService: PhotosService
   ) {}
 
   @Post()
@@ -57,6 +66,7 @@ export class PhotosController {
       type: 'object',
       properties: {
         folderId: { type: 'string', nullable: true },
+        volumeId: { type: 'string', nullable: true },
         files: { type: 'array', items: { type: 'string', format: 'binary' } }
       }
     }
@@ -65,7 +75,8 @@ export class PhotosController {
     FilesInterceptor('files', 20, {
       storage: diskStorage({
         destination: (req, file, cb) => {
-          const basePath = `${appConfig.storageBasePath}/files`;
+          const volume = resolveVolumeFromRequest(req as VolumeRequest);
+          const basePath = resolveStorageDir('files', volume.id);
           if (!existsSync(basePath)) {
             mkdirSync(basePath, { recursive: true });
           }
@@ -89,13 +100,15 @@ export class PhotosController {
   async upload(
     @CurrentUser() user: { userId: string },
     @UploadedFiles() files: Express.Multer.File[],
-    @Body() body: { folderId?: string }
+    @Body() body: { folderId?: string; volumeId?: string },
+    @Query('volumeId') queryVolumeId?: string
   ): Promise<{ uploaded: PhotoDto[] }> {
     if (!files || !files.length) {
       throw new BadRequestException('Files are required');
     }
+    const volume = resolveStorageVolume(body.volumeId ?? queryVolumeId);
     const uploaded = await Promise.all(
-      files.map((file) => this.photosService.uploadFromFile(user.userId, file, body.folderId))
+      files.map((file) => this.photosService.uploadFromFile(user.userId, file, body.folderId, volume.id))
     );
     return { uploaded };
   }
@@ -106,6 +119,14 @@ export class PhotosController {
     @Query() query: PhotoTimelineQueryDto
   ): Promise<PaginatedResponseDto<PhotoDto>> {
     return this.photosService.timeline(user.userId, query);
+  }
+
+  @Post('scan')
+  async scanDisks(
+    @CurrentUser() user: { userId: string },
+    @Body() body?: { volumeId?: string }
+  ): Promise<PhotoScanResultDto> {
+    return this.photosService.scanDisks(user.userId, body?.volumeId);
   }
 
   @Get(':id')
@@ -166,19 +187,5 @@ export class PhotosController {
     await this.photosService.softDelete(user.userId, id);
   }
 
-  @Post(':id/share')
-  async sharePhoto(
-    @CurrentUser() user: { userId: string },
-    @Param('id') id: string,
-    @Body() body: PhotoShareDto
-  ) {
-    const photo = await this.photosService.findOwned(user.userId, id);
-    return this.sharesService.createShare(user.userId, {
-      targetType: 'asset',
-      targetId: photo.fileId.toString(),
-      visibility: body.isPublic ? 'link' : 'private',
-      allowDownload: body.isPublic,
-      allowPreview: body.isPublic
-    });
-  }
+  // Sharing handled via /shares
 }

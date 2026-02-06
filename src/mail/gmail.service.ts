@@ -42,15 +42,19 @@ export class GmailService {
     @InjectModel(MailUpload.name) private readonly uploadModel: Model<MailUploadDocument>
   ) {}
 
-  async listLabels(ownerId: string) {
-    const gmail = await this.getGmail(ownerId);
+  async listLabels(ownerId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const resp = await gmail.users.labels.list({ userId: 'me' });
     return resp.data.labels ?? [];
   }
 
-  async createLabel(ownerId: string, payload: { name: string; messageListVisibility?: string; labelListVisibility?: string }) {
+  async createLabel(
+    ownerId: string,
+    payload: { name: string; messageListVisibility?: string; labelListVisibility?: string },
+    googleSub?: string
+  ) {
     if (!payload.name) throw new BadRequestException('Label name required');
-    const gmail = await this.getGmail(ownerId);
+    const gmail = await this.getGmail(ownerId, googleSub);
     const resp = await gmail.users.labels.create({
       userId: 'me',
       requestBody: {
@@ -62,8 +66,8 @@ export class GmailService {
     return resp.data;
   }
 
-  async listMessages(ownerId: string, params: { label?: string; pageToken?: string; q?: string }) {
-    const gmail = await this.getGmail(ownerId);
+  async listMessages(ownerId: string, params: { label?: string; pageToken?: string; q?: string }, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const listResp = await gmail.users.messages.list({
       userId: 'me',
       labelIds: params.label ? [params.label] : undefined,
@@ -107,8 +111,8 @@ export class GmailService {
     };
   }
 
-  async getThread(ownerId: string, threadId: string) {
-    const gmail = await this.getGmail(ownerId);
+  async getThread(ownerId: string, threadId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const resp = await gmail.users.threads.get({ userId: 'me', id: threadId, format: 'full' });
     const thread = resp.data;
     const messages = (thread.messages ?? []).map((message) => {
@@ -141,8 +145,8 @@ export class GmailService {
     return { id: thread.id!, messages };
   }
 
-  async send(ownerId: string, payload: MailAddressPayload) {
-    const { client, email } = await this.auth.getAuthorizedClient(ownerId);
+  async send(ownerId: string, payload: MailAddressPayload, googleSub?: string) {
+    const { client, email } = await this.auth.getAuthorizedClient(ownerId, googleSub);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const attachments = await this.loadUploads(ownerId, payload.attachmentIds, true);
     const raw = buildMime({
@@ -162,8 +166,8 @@ export class GmailService {
     return resp.data;
   }
 
-  async reply(ownerId: string, payload: ReplyPayload) {
-    const { client, email } = await this.auth.getAuthorizedClient(ownerId);
+  async reply(ownerId: string, payload: ReplyPayload, googleSub?: string) {
+    const { client, email } = await this.auth.getAuthorizedClient(ownerId, googleSub);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const message = payload.messageId
       ? await gmail.users.messages.get({ userId: 'me', id: payload.messageId, format: 'metadata' })
@@ -192,8 +196,8 @@ export class GmailService {
     return resp.data;
   }
 
-  async forward(ownerId: string, payload: ForwardPayload) {
-    const { client, email } = await this.auth.getAuthorizedClient(ownerId);
+  async forward(ownerId: string, payload: ForwardPayload, googleSub?: string) {
+    const { client, email } = await this.auth.getAuthorizedClient(ownerId, googleSub);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const original = await gmail.users.messages.get({ userId: 'me', id: payload.messageId, format: 'full' });
     const headers = original.data.payload?.headers ?? [];
@@ -217,8 +221,8 @@ export class GmailService {
     return resp.data;
   }
 
-  async modify(ownerId: string, payload: ModifyPayload) {
-    const gmail = await this.getGmail(ownerId);
+  async modify(ownerId: string, payload: ModifyPayload, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const { action, messageIds, labelIds } = payload;
     const addLabels: string[] = [];
     const removeLabels: string[] = [];
@@ -263,8 +267,8 @@ export class GmailService {
     return resp.data;
   }
 
-  async listDrafts(ownerId: string) {
-    const gmail = await this.getGmail(ownerId);
+  async listDrafts(ownerId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const resp = await gmail.users.drafts.list({ userId: 'me', maxResults: 20 });
     const drafts = resp.data.drafts ?? [];
     const items = await Promise.all(
@@ -288,8 +292,8 @@ export class GmailService {
     return items;
   }
 
-  async getDraft(ownerId: string, draftId: string) {
-    const gmail = await this.getGmail(ownerId);
+  async getDraft(ownerId: string, draftId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const detail = await gmail.users.drafts.get({ userId: 'me', id: draftId, format: 'full' });
     const message = detail.data.message;
     if (!message) throw new NotFoundException('Draft not found');
@@ -314,8 +318,8 @@ export class GmailService {
     };
   }
 
-  async createDraft(ownerId: string, payload: MailAddressPayload) {
-    const { client, email } = await this.auth.getAuthorizedClient(ownerId);
+  async createDraft(ownerId: string, payload: MailAddressPayload, googleSub?: string) {
+    const { client, email } = await this.auth.getAuthorizedClient(ownerId, googleSub);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const attachments = await this.loadUploads(ownerId, payload.attachmentIds, false);
     const raw = buildMime({
@@ -332,8 +336,8 @@ export class GmailService {
     return resp.data;
   }
 
-  async updateDraft(ownerId: string, draftId: string, payload: MailAddressPayload) {
-    const { client, email } = await this.auth.getAuthorizedClient(ownerId);
+  async updateDraft(ownerId: string, draftId: string, payload: MailAddressPayload, googleSub?: string) {
+    const { client, email } = await this.auth.getAuthorizedClient(ownerId, googleSub);
     const gmail = google.gmail({ version: 'v1', auth: client });
     const attachments = await this.loadUploads(ownerId, payload.attachmentIds, false);
     const raw = buildMime({
@@ -354,20 +358,20 @@ export class GmailService {
     return resp.data;
   }
 
-  async sendDraft(ownerId: string, draftId: string) {
-    const gmail = await this.getGmail(ownerId);
+  async sendDraft(ownerId: string, draftId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const resp = await gmail.users.drafts.send({ userId: 'me', requestBody: { id: draftId } });
     return resp.data;
   }
 
-  async deleteDraft(ownerId: string, draftId: string) {
-    const gmail = await this.getGmail(ownerId);
+  async deleteDraft(ownerId: string, draftId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     await gmail.users.drafts.delete({ userId: 'me', id: draftId });
     return { ok: true };
   }
 
-  async downloadAttachment(ownerId: string, messageId: string, attachmentId: string) {
-    const gmail = await this.getGmail(ownerId);
+  async downloadAttachment(ownerId: string, messageId: string, attachmentId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
     const resp = await gmail.users.messages.attachments.get({
       userId: 'me',
       messageId,
@@ -396,8 +400,8 @@ export class GmailService {
     };
   }
 
-  private async getGmail(ownerId: string) {
-    const { client } = await this.auth.getAuthorizedClient(ownerId);
+  private async getGmail(ownerId: string, googleSub?: string) {
+    const { client } = await this.auth.getAuthorizedClient(ownerId, googleSub);
     return google.gmail({ version: 'v1', auth: client });
   }
 

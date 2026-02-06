@@ -47,13 +47,5 @@ export class NotePagesController {
     return this.notes.hardDeletePage(user.userId, id);
   }
 
-  @Post(':id/share')
-  createShare(@CurrentUser() user: { userId: string }, @Param('id') id: string, @Body() body: { expiresAt?: string; allowDownload?: boolean }) {
-    return this.notes.createShare(user.userId, id, body);
-  }
-
-  @Get(':id/shares')
-  listShares(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
-    return this.notes.listSharesForPage(user.userId, id);
-  }
+  // Sharing handled via /shares
 }

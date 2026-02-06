@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "personal-cloud-shared": ["../personal-cloud-shared/src/index.ts"]
+    },
+    "types": ["node", "jest"],
+    "esModuleInterop": true,
+    "emitDecoratorMetadata": true
+  },
+  "include": ["src/**/*.spec.ts", "src/**/*.d.ts"]
+}

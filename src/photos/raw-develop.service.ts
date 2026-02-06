@@ -10,7 +10,7 @@ import { promises as fs } from 'fs';
 import { createReadStream } from 'fs';
 import { Readable } from 'stream';
 import * as sharp from 'sharp';
-import { appConfig } from '../common/config';
+import { resolveStoragePath } from '../common/storage-path';
 import { PhotosService } from './photos.service';
 import {
   RawDevelopSettings,
@@ -80,7 +80,8 @@ export class RawDevelopService {
       ? this.normalizeSettings(payload.settings)
       : await this.getSettings(userId, assetId);
 
-    const filePath = `${appConfig.storageBasePath}/${photo.path}`;
+    const file = await this.photosService.getDriveFileForPhoto(userId, photo);
+    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
     try {
       await fs.access(filePath);
     } catch {
@@ -113,7 +114,8 @@ export class RawDevelopService {
     const quality = payload?.quality ?? 90;
     if (quality < 1 || quality > 100) throw new BadRequestException('Invalid quality');
 
-    const filePath = `${appConfig.storageBasePath}/${photo.path}`;
+    const file = await this.photosService.getDriveFileForPhoto(userId, photo);
+    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
     try {
       await fs.access(filePath);
     } catch {

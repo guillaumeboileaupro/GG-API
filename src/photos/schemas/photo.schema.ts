@@ -47,11 +47,11 @@ export class Photo {
   @Prop({ default: '' })
   locationName?: string;
 
-  @Prop()
-  locationLat?: number;
+  @Prop({ type: Number, default: null })
+  locationLat?: number | null;
 
-  @Prop()
-  locationLng?: number;
+  @Prop({ type: Number, default: null })
+  locationLng?: number | null;
 
   @Prop({ default: '' })
   locationPlaceId?: string;

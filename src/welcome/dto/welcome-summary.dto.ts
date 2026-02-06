@@ -15,7 +15,7 @@ export type AlbumSummary = {
   id: string;
   name: string;
   coverPhotoUrl?: string;
-  updatedAt?: string;
+  createdAt?: string;
 };
 
 export type WelcomeSummary = {

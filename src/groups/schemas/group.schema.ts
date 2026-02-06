@@ -14,6 +14,9 @@ export class Group {
   @Prop()
   description?: string;
 
+  @Prop({ type: [Types.ObjectId], ref: 'User', default: [] })
+  memberUserIds!: Types.ObjectId[];
+
   createdAt?: Date;
   updatedAt?: Date;
 }

@@ -24,6 +24,7 @@ export const appConfig = {
   googleClientId: process.env.GOOGLE_CLIENT_ID ?? "",
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
   googleRedirectUri: process.env.GOOGLE_REDIRECT_URI ?? "http://localhost:3000/mail/google/callback",
+  appPublicUrl: process.env.APP_PUBLIC_URL ?? "http://localhost:4200",
   baseUrl: process.env.BASE_URL ?? "http://localhost:3000",
   redisHost: process.env.REDIS_HOST ?? "redis",
   redisPort: parseInt(process.env.REDIS_PORT ?? "6379", 10),

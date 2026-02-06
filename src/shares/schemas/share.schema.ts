@@ -1,43 +1,31 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document, Types } from 'mongoose';
+import { Document } from 'mongoose';
+import { ShareTargetType } from '../dto/create-share.dto';
 
 export type ShareDocument = Share & Document;
 
-@Schema({ timestamps: true })
+@Schema({ timestamps: { createdAt: true, updatedAt: false } })
 export class Share {
   @Prop({ required: true, index: true, unique: true })
   token!: string;
 
-  @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true })
-  ownerUserId!: Types.ObjectId;
-
-  @Prop({ required: true })
-  targetType!: 'asset' | 'album' | 'note' | 'note_page' | 'cv' | 'calendar_event';
+  @Prop({ required: true, enum: ShareTargetType })
+  targetType!: ShareTargetType;
 
   @Prop({ type: String, required: true })
   targetId!: string;
 
-  @Prop({ default: 'link' })
-  visibility!: 'link' | 'private';
-
-  @Prop()
+  @Prop({ type: Date, default: null })
   expiresAt?: Date | null;
 
-  @Prop()
+  @Prop({ type: Date, default: null })
   revokedAt?: Date | null;
 
-  @Prop({ default: true })
-  allowDownload!: boolean;
-
-  @Prop({ default: true })
-  allowPreview!: boolean;
-
   createdAt?: Date;
-  updatedAt?: Date;
 }
 
 export const ShareSchema = SchemaFactory.createForClass(Share);
 ShareSchema.index({ token: 1 }, { unique: true });
-ShareSchema.index({ ownerUserId: 1, createdAt: -1 });
+ShareSchema.index({ targetType: 1, targetId: 1 }, { unique: true });
 ShareSchema.index({ expiresAt: 1 });
 ShareSchema.index({ revokedAt: 1 });

@@ -27,6 +27,9 @@ export class FileItem {
   storageKey!: string;
 
   @Prop()
+  volumeId?: string;
+
+  @Prop()
   deletedAt?: Date;
 
   createdAt?: Date;

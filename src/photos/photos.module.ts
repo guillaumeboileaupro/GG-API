@@ -4,7 +4,6 @@ import { Queue } from 'bullmq';
 import { appConfig } from '../common/config';
 import { DriveModule } from '../drive/drive.module';
 import { AlbumsModule } from '../albums/albums.module';
-import { SharesModule } from '../shares/shares.module';
 import { PhotosController } from './photos.controller';
 import { RawDevelopController } from './raw-develop.controller';
 import { RawPresetsController } from './raw-presets.controller';
@@ -26,8 +25,7 @@ import { RawDevelopService } from './raw-develop.service';
       { name: RawPreset.name, schema: RawPresetSchema }
     ]),
     forwardRef(() => DriveModule),
-    AlbumsModule,
-    SharesModule
+    AlbumsModule
   ],
   controllers: [PhotosController, RawDevelopController, RawPresetsController],
   providers: [

@@ -7,7 +7,6 @@ import { UserSession, UserSessionDocument } from '../auth/schemas/user-session.s
 import { RefreshToken, RefreshTokenDocument } from '../auth/schemas/refresh-token.schema';
 import { Note, NoteDocument } from '../notes/schemas/note.schema';
 import { CalendarEvent, CalendarEventDocument } from '../calendar/schemas/calendar-event.schema';
-import { Share, ShareDocument } from '../shares/schemas/share.schema';
 
 @Injectable()
 export class AccountService {
@@ -17,8 +16,7 @@ export class AccountService {
     @InjectModel(UserSession.name) private readonly sessionModel: Model<UserSessionDocument>,
     @InjectModel(RefreshToken.name) private readonly refreshModel: Model<RefreshTokenDocument>,
     @InjectModel(Note.name) private readonly noteModel: Model<NoteDocument>,
-    @InjectModel(CalendarEvent.name) private readonly eventModel: Model<CalendarEventDocument>,
-    @InjectModel(Share.name) private readonly shareModel: Model<ShareDocument>
+    @InjectModel(CalendarEvent.name) private readonly eventModel: Model<CalendarEventDocument>
   ) {}
 
   async hardDeleteAccount(userId: string) {
@@ -28,8 +26,7 @@ export class AccountService {
       this.sessionModel.updateMany({ userId: id }, { revokedAt: new Date() }).exec(),
       this.refreshModel.updateMany({ userId: id }, { revokedAt: new Date() }).exec(),
       this.noteModel.deleteMany({ userId: id }).exec(),
-      this.eventModel.deleteMany({ userId: id }).exec(),
-      this.shareModel.deleteMany({ ownerUserId: id }).exec()
+      this.eventModel.deleteMany({ userId: id }).exec()
     ]);
     await this.userModel.deleteOne({ _id: id }).exec();
     return { ok: true };

@@ -11,8 +11,6 @@ import { CreateNoteBlockDto, ReorderBlocksDto, UpdateNoteBlockDto } from './dto/
 import { CreateNoteLinkDto } from './dto/note-link.dto';
 import { CreateNoteTemplateDto, CreatePageFromTemplateDto } from './dto/note-template.dto';
 import { CreateNotePageRevisionDto } from './dto/note-page-revision.dto';
-import { CreateShareDto } from '../shares/dto/create-share.dto';
-import { SharesService } from '../shares/shares.service';
 
 type RichText = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; code?: boolean; link?: string };
 
@@ -23,8 +21,7 @@ export class NotePagesService {
     @InjectModel(NoteBlock.name) private readonly blockModel: Model<NoteBlockDocument>,
     @InjectModel(NoteLink.name) private readonly linkModel: Model<NoteLinkDocument>,
     @InjectModel(NoteTemplate.name) private readonly templateModel: Model<NoteTemplateDocument>,
-    @InjectModel(NotePageRevision.name) private readonly revisionModel: Model<NotePageRevisionDocument>,
-    private readonly sharesService: SharesService
+    @InjectModel(NotePageRevision.name) private readonly revisionModel: Model<NotePageRevisionDocument>
   ) {}
 
   private toObjectId(id?: string | null, label = 'id') {
@@ -239,6 +236,9 @@ export class NotePagesService {
   async createLink(userId: string, payload: CreateNoteLinkDto) {
     const fromId = this.toObjectId(payload.fromPageId, 'fromPageId');
     const toId = this.toObjectId(payload.toPageId, 'toPageId');
+    if (!fromId || !toId) {
+      throw new BadRequestException('Invalid link');
+    }
     if (fromId.equals(toId)) throw new BadRequestException('Invalid link');
     await this.linkModel.updateOne(
       { userId: this.toObjectId(userId), fromPageId: fromId, toPageId: toId },
@@ -365,22 +365,5 @@ export class NotePagesService {
     return this.serializePage(page);
   }
 
-  async createShare(userId: string, pageId: string, body: { expiresAt?: string; allowDownload?: boolean }) {
-    await this.getPage(userId, pageId);
-    const payload: CreateShareDto = {
-      targetType: 'note_page',
-      targetId: pageId,
-      expiresAt: body.expiresAt,
-      allowDownload: body.allowDownload ?? false,
-      allowPreview: true,
-      visibility: 'link'
-    };
-    return this.sharesService.createShare(userId, payload);
-  }
-
-  async listSharesForPage(userId: string, pageId: string) {
-    await this.getPage(userId, pageId);
-    const result = await this.sharesService.listShares(userId, { targetType: 'note_page' as any });
-    return result.items.filter((item) => item.targetId === pageId);
-  }
+  // Sharing handled via /shares
 }

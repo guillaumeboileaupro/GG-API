@@ -69,7 +69,7 @@ export class GoogleMailAuthService {
         stored.refreshTokenTag = encrypted.tag;
       }
       await stored.save();
-      return { ownerId, email };
+      return { ownerId, email, googleSub };
     }
 
     if (!encrypted) {
@@ -88,12 +88,15 @@ export class GoogleMailAuthService {
       refreshTokenTag: encrypted.tag
     });
     await created.save();
-    return { ownerId, email };
+    return { ownerId, email, googleSub };
   }
 
-  async getAuthorizedClient(ownerId: string) {
+  async getAuthorizedClient(ownerId: string, googleSub?: string) {
+    const query = googleSub
+      ? { ownerId: new Types.ObjectId(ownerId), googleSub }
+      : { ownerId: new Types.ObjectId(ownerId) };
     const stored = await this.tokenModel
-      .findOne({ ownerId: new Types.ObjectId(ownerId) })
+      .findOne(query)
       .sort({ updatedAt: -1 })
       .exec();
     if (!stored) {

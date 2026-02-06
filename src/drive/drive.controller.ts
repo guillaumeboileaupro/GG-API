@@ -22,7 +22,9 @@ import { createReadStream, existsSync, mkdirSync, promises as fs } from 'fs';
 import { FileItemDto } from 'personal-cloud-shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
-import { appConfig } from '../common/config';
+import { resolveStorageDir, resolveStoragePath } from '../common/storage-path';
+import { getStorageVolumes, resolveStorageVolume } from '../common/storage-volumes';
+import { getStorageUsage } from '../common/storage-usage';
 import { DriveService } from './drive.service';
 import { CreateFolderDto } from './dto/create-folder.dto';
 import { UpdateFolderDto } from './dto/update-folder.dto';
@@ -30,6 +32,32 @@ import { UpdateFileDto } from './dto/update-file.dto';
 import { DriveListQueryDto } from './dto/drive-list.dto';
 import { Response } from 'express';
 import { StreamableFile } from '@nestjs/common';
+
+type VolumeRequest = {
+  body?: { volumeId?: string };
+  query?: { volumeId?: string | string[] };
+};
+
+type StorageVolumeDto = {
+  id: string;
+  label: string;
+  isDefault: boolean;
+  storageType: 'nas' | 'ftp' | 'local';
+};
+
+type StorageVolumeUsageDto = StorageVolumeDto & {
+  mountPath: string;
+  usedGb: number | null;
+  totalGb: number | null;
+  availableGb: number | null;
+  percent: number | null;
+};
+
+const resolveVolumeFromRequest = (req: VolumeRequest) => {
+  const raw = req.body?.volumeId ?? req.query?.volumeId;
+  const volumeId = Array.isArray(raw) ? raw[0] : raw;
+  return resolveStorageVolume(typeof volumeId === 'string' ? volumeId : undefined);
+};
 
 @ApiTags('drive')
 @ApiBearerAuth()
@@ -50,6 +78,39 @@ export class DriveController {
       page: query.page,
       pageSize: query.pageSize
     });
+  }
+
+  @Get('volumes')
+  async listVolumes(): Promise<{ items: StorageVolumeDto[] }> {
+    const items = getStorageVolumes().map((volume) => ({
+      id: volume.id,
+      label: volume.label,
+      isDefault: volume.isDefault,
+      storageType: volume.storageType
+    }));
+    return { items };
+  }
+
+  @Get('volumes/usage')
+  async listVolumesUsage(): Promise<{ items: StorageVolumeUsageDto[]; generatedAt: string }> {
+    const volumes = getStorageVolumes();
+    const items = await Promise.all(
+      volumes.map(async (volume) => {
+        const usage = await getStorageUsage(volume.mountPath);
+        return {
+          id: volume.id,
+          label: volume.label,
+          isDefault: volume.isDefault,
+          storageType: volume.storageType,
+          mountPath: volume.mountPath,
+          usedGb: usage?.usedGb ?? null,
+          totalGb: usage?.totalGb ?? null,
+          availableGb: usage?.availableGb ?? null,
+          percent: usage?.percent ?? null
+        };
+      })
+    );
+    return { items, generatedAt: new Date().toISOString() };
   }
 
   @Get('folders')
@@ -98,6 +159,18 @@ export class DriveController {
     });
   }
 
+  @Patch('files/:id/volume')
+  async moveFileToVolume(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Body() body: { volumeId?: string }
+  ): Promise<FileItemDto> {
+    if (!body?.volumeId) {
+      throw new BadRequestException('volumeId is required');
+    }
+    return this.driveService.moveFileToVolume(user.userId, id, body.volumeId);
+  }
+
   @Post('files')
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -105,6 +178,7 @@ export class DriveController {
       type: 'object',
       properties: {
         folderId: { type: 'string', nullable: true },
+        volumeId: { type: 'string', nullable: true },
         file: { type: 'string', format: 'binary' }
       }
     }
@@ -113,7 +187,8 @@ export class DriveController {
     FileInterceptor('file', {
       storage: diskStorage({
         destination: (req, file, cb) => {
-          const basePath = `${appConfig.storageBasePath}/files`;
+          const volume = resolveVolumeFromRequest(req as VolumeRequest);
+          const basePath = resolveStorageDir('files', volume.id);
           if (!existsSync(basePath)) {
             mkdirSync(basePath, { recursive: true });
           }
@@ -129,20 +204,23 @@ export class DriveController {
   async upload(
     @CurrentUser() user: { userId: string },
     @UploadedFile() file: Express.Multer.File,
-    @Body() body: { folderId?: string }
+    @Body() body: { folderId?: string; volumeId?: string },
+    @Query('volumeId') queryVolumeId?: string
   ): Promise<FileItemDto> {
     if (!file) {
       throw new BadRequestException('File is required');
     }
 
     const storageKey = `files/${file.filename}`;
+    const volume = resolveStorageVolume(body.volumeId ?? queryVolumeId);
 
     return this.driveService.createFile(user.userId, {
       folderId: body.folderId,
       name: file.originalname,
       mimeType: file.mimetype,
       size: file.size,
-      storageKey
+      storageKey,
+      volumeId: volume.id
     });
   }
 
@@ -153,7 +231,7 @@ export class DriveController {
     @Res({ passthrough: true }) res: Response
   ) {
     const file = await this.driveService.getDownload(user.userId, id);
-    const filePath = `${appConfig.storageBasePath}/${file.storageKey}`;
+    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
     await fs.access(filePath);
     res.setHeader('Content-Type', file.mimeType);
     return new StreamableFile(createReadStream(filePath));

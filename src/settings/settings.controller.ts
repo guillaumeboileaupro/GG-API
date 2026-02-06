@@ -1,9 +1,31 @@
-import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, UseGuards, ForbiddenException } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { execFile } from 'child_process';
+import { existsSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { promisify } from 'util';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { PatchSettingsDto } from './dto/settings.dto';
 import { SettingsService } from './settings.service';
+
+const execFileAsync = promisify(execFile);
+
+const stripAnsi = (value: string) => value.replace(/\x1B\[[0-9;]*m/g, '');
+
+const resolveDoctorScript = (): string | null => {
+  const candidates = [
+    resolve(process.cwd(), 'scripts', 'docker', 'doctor.sh'),
+    resolve(process.cwd(), '..', 'scripts', 'docker', 'doctor.sh'),
+    resolve(process.cwd(), '..', '..', 'scripts', 'docker', 'doctor.sh')
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+};
 
 @ApiTags('settings')
 @ApiBearerAuth()
@@ -22,11 +44,12 @@ export class SettingsController {
   async patchSettings(@CurrentUser() user: { userId: string }, @Body() body: PatchSettingsDto) {
     return this.settingsService.patchSettings(user.userId, body);
   }
-<<<<<<< main
-=======
 
   @Get('doctor')
-  async runDoctor(@CurrentUser() _user: { userId: string; role: string }) {
+  async runDoctor(@CurrentUser() user: { userId: string; role: string }) {
+    if (user.role !== 'admin') {
+      throw new ForbiddenException('Admin only');
+    }
     const script = resolveDoctorScript();
     if (!script) {
       return {
@@ -57,5 +80,4 @@ export class SettingsController {
       };
     }
   }
->>>>>>> local
 }

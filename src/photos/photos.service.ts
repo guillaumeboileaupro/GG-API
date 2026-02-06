@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
-import { createReadStream, existsSync, mkdirSync, promises as fs } from 'fs';
+import { createReadStream, existsSync, mkdirSync, promises as fs, type Dirent } from 'fs';
 import { Readable } from 'stream';
 import { Model, Types } from 'mongoose';
 import {
@@ -9,16 +9,57 @@ import {
   PaginatedResponseDto,
   PaginationQueryDto,
   PhotoDto,
+  PhotoScanResultDto,
   UpdatePhotoRequestDto
 } from 'personal-cloud-shared';
 import * as exifParser from 'exif-parser';
 import * as sharp from 'sharp';
-import { appConfig } from '../common/config';
+import { basename, extname, join, relative, sep } from 'path';
+import { resolveStoragePath, resolveThumbnailPath, resolveThumbnailsDir } from '../common/storage-path';
+import { getDefaultStorageVolume, getStorageVolumeById, getStorageVolumes, resolveStorageVolume } from '../common/storage-volumes';
 import { DriveService } from '../drive/drive.service';
 import { FileDocument } from '../drive/schemas/file.schema';
 import { AlbumsService } from '../albums/albums.service';
 import { Photo, PhotoDocument } from './schemas/photo.schema';
 import { THUMBNAIL_QUEUE } from './photos.constants';
+
+const IMAGE_EXTENSIONS = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'gif',
+  'webp',
+  'bmp',
+  'tif',
+  'tiff',
+  'heic',
+  'heif',
+  'avif',
+  'dng',
+  'cr2',
+  'cr3',
+  'nef',
+  'arw',
+  'raf',
+  'orf',
+  'rw2',
+  'pef',
+  'srw',
+  '3fr',
+  'iiq'
+]);
+
+const SKIP_SCAN_DIRS = new Set([
+  'thumbnails',
+  '.thumbnails',
+  '@eadir',
+  '.cache',
+  '.git',
+  'node_modules',
+  '.trash',
+  'trash',
+  'lost+found'
+]);
 
 @Injectable()
 export class PhotosService {
@@ -55,15 +96,15 @@ export class PhotosService {
 
     const saved = await created.save();
 
-    const filePath = `${appConfig.storageBasePath}/${file.storageKey}`;
-    const thumbnailPath = `${appConfig.storageBasePath}/thumbnails/${file._id.toString()}.jpg`;
-    const thumbnailsDir = `${appConfig.storageBasePath}/thumbnails`;
+    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
+    const thumbnailPath = resolveThumbnailPath(file._id.toString(), file.volumeId);
+    const thumbnailsDir = resolveThumbnailsDir(file.volumeId);
     if (!existsSync(thumbnailsDir)) {
       mkdirSync(thumbnailsDir, { recursive: true });
     }
     await this.enqueueThumbnail(filePath, thumbnailPath);
 
-    const dto = this.toDto(saved);
+    const dto = this.toDto(saved, file);
     if (body.isFavorite) {
       await this.syncFavoriteAlbum(ownerId, dto.id, true);
     }
@@ -73,7 +114,8 @@ export class PhotosService {
   async uploadFromFile(
     ownerId: string,
     file: Express.Multer.File,
-    folderId?: string
+    folderId?: string,
+    volumeId?: string
   ): Promise<PhotoDto> {
     if (!file) {
       throw new BadRequestException('File is required');
@@ -86,7 +128,8 @@ export class PhotosService {
       name: file.originalname,
       mimeType: file.mimetype,
       size: file.size,
-      storageKey: `files/${file.filename}`
+      storageKey: `files/${file.filename}`,
+      volumeId
     });
 
     const buffer = await fs.readFile(file.path);
@@ -142,8 +185,16 @@ export class PhotosService {
       this.photoModel.countDocuments(filter).exec()
     ]);
 
+    const fileIds = items.map((photo) => photo.fileId?.toString()).filter(Boolean) as string[];
+    const files = await this.driveService.findOwnedByIds(ownerId, fileIds);
+    const fileMap = new Map(files.map((file) => [file._id.toString(), file]));
+    const enrichedItems = items.map((photo) => {
+      const file = photo.fileId ? fileMap.get(photo.fileId.toString()) : undefined;
+      return this.toDto(photo, file);
+    });
+
     return {
-      items: items.map((photo) => this.toDto(photo)),
+      items: enrichedItems,
       page,
       pageSize,
       total
@@ -162,9 +213,14 @@ export class PhotosService {
     return photo;
   }
 
+  async getDriveFileForPhoto(ownerId: string, photo: PhotoDocument): Promise<FileDocument> {
+    return this.driveService.findOwnedById(ownerId, photo.fileId.toString());
+  }
+
   async getMetadata(ownerId: string, photoId: string): Promise<PhotoDto> {
     const photo = await this.findOwned(ownerId, photoId);
-    return this.toDto(photo);
+    const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
+    return this.toDto(photo, file);
   }
 
   async updateMetadata(
@@ -185,7 +241,36 @@ export class PhotosService {
     if (updates.isFavorite !== undefined) {
       await this.syncFavoriteAlbum(ownerId, photoId, updates.isFavorite);
     }
-    return this.toDto(saved);
+    const file = await this.driveService.findOwnedById(ownerId, saved.fileId.toString());
+    return this.toDto(saved, file);
+  }
+
+  async scanDisks(ownerId: string, volumeId?: string): Promise<PhotoScanResultDto> {
+    const startedAt = Date.now();
+    const volumes = volumeId ? [resolveStorageVolume(volumeId)] : getStorageVolumes();
+    let scanned = 0;
+    let added = 0;
+    let skipped = 0;
+    const photosFolder = await this.driveService.getOrCreateFolderByName(ownerId, 'Photos');
+
+    for (const volume of volumes) {
+      const basePath = volume.mountPath;
+      if (!existsSync(basePath)) {
+        continue;
+      }
+      const volumeResult = await this.scanVolume(ownerId, volume.id, basePath, photosFolder.id);
+      scanned += volumeResult.scanned;
+      added += volumeResult.added;
+      skipped += volumeResult.skipped;
+    }
+
+    return {
+      scanned,
+      added,
+      skipped,
+      volumeCount: volumes.length,
+      durationMs: Date.now() - startedAt
+    };
   }
 
   async softDelete(ownerId: string, photoId: string): Promise<void> {
@@ -217,20 +302,20 @@ export class PhotosService {
   ): Promise<{ stream: Readable; mimeType: string }> {
     const photo = await this.findOwned(ownerId, photoId);
     const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
-    const filePath = `${appConfig.storageBasePath}/${file.storageKey}`;
+    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
     await fs.access(filePath);
     return { stream: createReadStream(filePath), mimeType: file.mimeType };
   }
 
   async getThumbnailStream(ownerId: string, photoId: string): Promise<Readable> {
     const photo = await this.findOwned(ownerId, photoId);
-    const thumbnailPath = `${appConfig.storageBasePath}/thumbnails/${photo.fileId.toString()}.jpg`;
+    const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
+    const thumbnailPath = resolveThumbnailPath(photo.fileId.toString(), file.volumeId);
     try {
       await fs.access(thumbnailPath);
     } catch {
-      const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
-      const filePath = `${appConfig.storageBasePath}/${file.storageKey}`;
-      const thumbnailsDir = `${appConfig.storageBasePath}/thumbnails`;
+      const filePath = resolveStoragePath(file.storageKey, file.volumeId);
+      const thumbnailsDir = resolveThumbnailsDir(file.volumeId);
       if (!existsSync(thumbnailsDir)) {
         mkdirSync(thumbnailsDir, { recursive: true });
       }
@@ -239,7 +324,8 @@ export class PhotosService {
     return createReadStream(thumbnailPath);
   }
 
-  toDto(photo: PhotoDocument): PhotoDto {
+  toDto(photo: PhotoDocument, file?: FileDocument): PhotoDto {
+    const storage = this.buildStorageInfo(file);
     return {
       id: photo._id.toString(),
       ownerId: photo.ownerId.toString(),
@@ -256,14 +342,29 @@ export class PhotosService {
       height: photo.height,
       description: photo.description,
       locationName: photo.locationName,
-      locationLat: photo.locationLat,
-      locationLng: photo.locationLng,
+      locationLat: photo.locationLat ?? undefined,
+      locationLng: photo.locationLng ?? undefined,
       locationPlaceId: photo.locationPlaceId,
       isFavorite: photo.isFavorite ?? false,
+      diskId: storage.diskId,
+      diskLabel: storage.diskLabel,
+      storageType: storage.storageType,
       fileUrl: `/photos/${photo._id.toString()}/file`,
       thumbnailUrl: `/photos/${photo._id.toString()}/thumbnail`,
       createdAt: photo.createdAt?.toISOString()
     } as PhotoDto;
+  }
+
+  private buildStorageInfo(file?: FileDocument): { diskId?: string; diskLabel?: string; storageType?: 'nas' | 'ftp' | 'local' } {
+    if (!file) return {};
+    const defaultVolume = getDefaultStorageVolume();
+    const rawVolumeId = file.volumeId ?? defaultVolume.id;
+    const resolved = getStorageVolumeById(rawVolumeId) ?? defaultVolume;
+    return {
+      diskId: resolved.id,
+      diskLabel: resolved.label,
+      storageType: resolved.storageType
+    };
   }
 
   private async enqueueThumbnail(filePath: string, thumbnailPath: string) {
@@ -284,15 +385,134 @@ export class PhotosService {
   private async syncFavoriteAlbum(ownerId: string, photoId: string, favorite: boolean) {
     if (favorite) {
       const album = await this.albumsService.getOrCreateByName(ownerId, 'Favoris');
-      await this.albumsService.addPhotos(ownerId, album.id, [photoId]);
+      await this.albumsService.addImages(ownerId, album.id, [photoId]);
       return;
     }
     try {
       const album = await this.albumsService.findByName(ownerId, 'Favoris');
       if (!album) return;
-      await this.albumsService.removePhotos(ownerId, album.id, [photoId]);
+      await this.albumsService.removeImage(ownerId, album._id.toString(), photoId);
     } catch {
       return;
     }
+  }
+
+  private async scanVolume(
+    ownerId: string,
+    volumeId: string,
+    basePath: string,
+    folderId: string
+  ): Promise<{ scanned: number; added: number; skipped: number }> {
+    const counters = { scanned: 0, added: 0, skipped: 0 };
+    await this.walkScanDirectory(ownerId, volumeId, basePath, basePath, folderId, counters);
+    return counters;
+  }
+
+  private async walkScanDirectory(
+    ownerId: string,
+    volumeId: string,
+    basePath: string,
+    currentPath: string,
+    folderId: string,
+    counters: { scanned: number; added: number; skipped: number }
+  ): Promise<void> {
+    let entries: Dirent[];
+    try {
+      entries = await fs.readdir(currentPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = join(currentPath, entry.name);
+      if (entry.isDirectory()) {
+        const lower = entry.name.toLowerCase();
+        if (SKIP_SCAN_DIRS.has(lower)) continue;
+        await this.walkScanDirectory(ownerId, volumeId, basePath, fullPath, folderId, counters);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = extname(entry.name).toLowerCase().replace('.', '');
+      if (!IMAGE_EXTENSIONS.has(ext)) continue;
+      counters.scanned += 1;
+      const rel = relative(basePath, fullPath);
+      const storageKey = this.normalizeStorageKey(rel);
+      if (!storageKey || storageKey.startsWith('..')) {
+        counters.skipped += 1;
+        continue;
+      }
+      const existingFile = await this.driveService.findOwnedByStorageKey(ownerId, volumeId, storageKey);
+      const fileDoc =
+        existingFile ??
+        (await this.driveService.createFileDocument(ownerId, {
+          name: entry.name,
+          mimeType: this.mimeTypeFromExtension(ext),
+          size: await this.safeFileSize(fullPath),
+          storageKey,
+          volumeId,
+          folderId
+        }));
+      if (!fileDoc || fileDoc.isFolder) {
+        counters.skipped += 1;
+        continue;
+      }
+      const existingPhoto = await this.photoModel
+        .findOne({
+          ownerId: new Types.ObjectId(ownerId),
+          fileId: fileDoc._id,
+          isDeleted: { $ne: true }
+        })
+        .exec();
+      if (existingPhoto) {
+        counters.skipped += 1;
+        continue;
+      }
+      const created = new this.photoModel({
+        ownerId: new Types.ObjectId(ownerId),
+        fileId: fileDoc._id,
+        filename: basename(fileDoc.storageKey || entry.name),
+        originalName: fileDoc.name,
+        mimeType: fileDoc.mimeType,
+        size: fileDoc.size,
+        path: fileDoc.storageKey,
+        isDeleted: false
+      });
+      const saved = await created.save();
+      const thumbnailPath = resolveThumbnailPath(fileDoc._id.toString(), fileDoc.volumeId);
+      const thumbnailsDir = resolveThumbnailsDir(fileDoc.volumeId);
+      if (!existsSync(thumbnailsDir)) {
+        mkdirSync(thumbnailsDir, { recursive: true });
+      }
+      await this.enqueueThumbnail(fullPath, thumbnailPath);
+      if (saved) counters.added += 1;
+    }
+  }
+
+  private normalizeStorageKey(value: string) {
+    if (!value) return '';
+    const trimmed = value.split(sep).join('/');
+    return trimmed.startsWith('/') ? trimmed.slice(1) : trimmed;
+  }
+
+  private async safeFileSize(path: string): Promise<number> {
+    try {
+      const stat = await fs.stat(path);
+      return stat.size;
+    } catch {
+      return 0;
+    }
+  }
+
+  private mimeTypeFromExtension(ext: string): string {
+    const normalized = ext.toLowerCase();
+    if (normalized === 'png') return 'image/png';
+    if (normalized === 'gif') return 'image/gif';
+    if (normalized === 'webp') return 'image/webp';
+    if (normalized === 'bmp') return 'image/bmp';
+    if (normalized === 'tif' || normalized === 'tiff') return 'image/tiff';
+    if (normalized === 'heic' || normalized === 'heif') return 'image/heif';
+    if (normalized === 'avif') return 'image/avif';
+    return 'image/jpeg';
   }
 }

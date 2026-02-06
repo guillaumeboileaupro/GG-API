@@ -70,6 +70,9 @@ export class AuthService implements OnModuleInit {
       if (!match) {
         throw new ConflictException('Email already in use');
       }
+      if (existingUser.isActive === false) {
+        throw new UnauthorizedException('Account disabled');
+      }
       return this.buildAuthResponse(existingUser, meta);
     }
     const passwordHash = await bcrypt.hash(payload.password, 10);
@@ -87,6 +90,9 @@ export class AuthService implements OnModuleInit {
     const user = await this.usersService.findByEmail(email);
     if (!user) {
       throw new UnauthorizedException('Invalid credentials');
+    }
+    if (user.isActive === false) {
+      throw new UnauthorizedException('Account disabled');
     }
 
     const match = await bcrypt.compare(password, user.passwordHash);
@@ -125,6 +131,9 @@ export class AuthService implements OnModuleInit {
       .exec();
 
     const user = await this.usersService.findById(userId);
+    if (user.isActive === false) {
+      throw new UnauthorizedException('Account disabled');
+    }
     return this.buildAuthResponse(user, meta);
   }
 

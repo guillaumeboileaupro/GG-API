@@ -1,0 +1,24 @@
+import { Module } from '@nestjs/common';
+import { MongooseModule } from '@nestjs/mongoose';
+import { AdminController } from './admin.controller';
+import { AdminUsersService } from './admin-users.service';
+import { AdminGroupsService } from './admin-groups.service';
+import { AclRulesModule } from './acl-rules.module';
+import { AdminOnlyGuard } from '../common/admin.guard';
+import { User, UserSchema } from '../users/schemas/user.schema';
+import { Group, GroupSchema } from '../groups/schemas/group.schema';
+import { AclRule, AclRuleSchema } from './schemas/acl-rule.schema';
+
+@Module({
+  imports: [
+    MongooseModule.forFeature([
+      { name: User.name, schema: UserSchema },
+      { name: Group.name, schema: GroupSchema },
+      { name: AclRule.name, schema: AclRuleSchema }
+    ]),
+    AclRulesModule
+  ],
+  controllers: [AdminController],
+  providers: [AdminUsersService, AdminGroupsService, AdminOnlyGuard]
+})
+export class AdminModule {}

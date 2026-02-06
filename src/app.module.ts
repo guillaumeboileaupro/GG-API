@@ -17,6 +17,9 @@ import { CalendarModule } from './calendar/calendar.module';
 import { NotesModule } from './notes/notes.module';
 import { SettingsModule } from './settings/settings.module';
 import { HealthModule } from './health/health.module';
+import { MonitoringModule } from './monitoring/monitoring.module';
+import { StorageModule } from './storage/storage.module';
+import { AdminModule } from './admin/admin.module';
 
 @Module({
   imports: [
@@ -35,7 +38,10 @@ import { HealthModule } from './health/health.module';
     HealthModule,
     CalendarModule,
     NotesModule,
-    SettingsModule
+    SettingsModule,
+    MonitoringModule,
+    StorageModule,
+    AdminModule
   ],
   providers: [AuthorizationService]
 })

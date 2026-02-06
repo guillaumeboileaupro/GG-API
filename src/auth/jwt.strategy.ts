@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { appConfig } from '../common/config';
@@ -26,6 +26,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: JwtPayload) {
     try {
       const user = await this.usersService.findById(payload.sub);
+      if (user.isActive === false) {
+        throw new UnauthorizedException('Account disabled');
+      }
       const email = (user.email || '').toLowerCase();
       if (email && adminEmailNormalized && email === adminEmailNormalized) {
         if (user.role !== 'admin') {
@@ -37,7 +40,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         await user.save();
       }
       return { userId: user._id.toString(), email: user.email, role: user.role };
-    } catch {
+    } catch (err) {
+      if (err instanceof UnauthorizedException) {
+        throw err;
+      }
       return { userId: payload.sub, email: payload.email, role: payload.role };
     }
   }

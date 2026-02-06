@@ -1,8 +1,8 @@
 import { ArrayNotEmpty, IsArray, IsString } from 'class-validator';
 
-export class AddPhotosDto {
+export class AddAlbumImagesDto {
   @IsArray()
   @ArrayNotEmpty()
   @IsString({ each: true })
-  photoIds!: string[];
+  imageIds!: string[];
 }

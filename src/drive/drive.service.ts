@@ -1,9 +1,13 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, forwardRef } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { promises as fs } from 'fs';
+import { dirname } from 'path';
 import { FileItemDto } from 'personal-cloud-shared';
 import { FileItem, FileDocument } from './schemas/file.schema';
 import { PhotosService } from '../photos/photos.service';
+import { getDefaultStorageVolume, getStorageVolumeById, resolveStorageVolume } from '../common/storage-volumes';
+import { resolveStorageDir, resolveStoragePath } from '../common/storage-path';
 
 @Injectable()
 export class DriveService {
@@ -28,7 +32,7 @@ export class DriveService {
 
   async createFile(
     ownerId: string,
-    data: { folderId?: string; name: string; mimeType: string; size: number; storageKey: string }
+    data: { folderId?: string; name: string; mimeType: string; size: number; storageKey: string; volumeId?: string }
   ): Promise<FileItemDto> {
     const created = new this.fileModel({
       ownerId: new Types.ObjectId(ownerId),
@@ -37,7 +41,8 @@ export class DriveService {
       name: data.name,
       mimeType: data.mimeType,
       size: data.size,
-      storageKey: data.storageKey
+      storageKey: data.storageKey,
+      volumeId: data.volumeId
     });
     const saved = await created.save();
     return this.toDto(saved);
@@ -187,6 +192,31 @@ export class DriveService {
     return this.toDto(saved);
   }
 
+  async moveFileToVolume(ownerId: string, id: string, volumeId: string): Promise<FileItemDto> {
+    const file = await this.fileModel
+      .findOne({
+        _id: new Types.ObjectId(id),
+        ownerId: new Types.ObjectId(ownerId),
+        isFolder: false,
+        deletedAt: null
+      })
+      .exec();
+    if (!file) throw new NotFoundException('File not found');
+    if (!file.storageKey) throw new BadRequestException('Missing storage key');
+    const targetVolume = resolveStorageVolume(volumeId);
+    if (file.volumeId === targetVolume.id) return this.toDto(file);
+
+    const sourcePath = resolveStoragePath(file.storageKey, file.volumeId);
+    const targetPath = resolveStoragePath(file.storageKey, targetVolume.id);
+    await fs.mkdir(resolveStorageDir('files', targetVolume.id), { recursive: true });
+    await this.moveOnDisk(sourcePath, targetPath);
+
+    file.volumeId = targetVolume.id;
+    const saved = await file.save();
+    await this.photosService.syncFromDriveFileUpdate(ownerId, saved);
+    return this.toDto(saved);
+  }
+
   async softDelete(ownerId: string, id: string) {
     const item = await this.fileModel
       .findOne({ _id: new Types.ObjectId(id), ownerId: new Types.ObjectId(ownerId), deletedAt: null })
@@ -222,7 +252,68 @@ export class DriveService {
     return file;
   }
 
+  async findOwnedByIds(ownerId: string, fileIds: string[]): Promise<FileDocument[]> {
+    const uniqueIds = Array.from(new Set(fileIds)).filter((id) => Types.ObjectId.isValid(id));
+    if (!uniqueIds.length) return [];
+    return this.fileModel
+      .find({
+        _id: { $in: uniqueIds.map((id) => new Types.ObjectId(id)) },
+        ownerId: new Types.ObjectId(ownerId)
+      })
+      .exec();
+  }
+
+  async findOwnedByStorageKey(
+    ownerId: string,
+    volumeId: string,
+    storageKey: string
+  ): Promise<FileDocument | null> {
+    const defaultVolume = getDefaultStorageVolume();
+    const volumeFilter =
+      volumeId === defaultVolume.id
+        ? { $in: [volumeId, null] }
+        : volumeId;
+    return this.fileModel
+      .findOne({
+        ownerId: new Types.ObjectId(ownerId),
+        volumeId: volumeFilter,
+        storageKey,
+        isFolder: false
+      })
+      .exec();
+  }
+
+  async createFileDocument(
+    ownerId: string,
+    data: {
+      name: string;
+      mimeType: string;
+      size: number;
+      storageKey: string;
+      volumeId?: string;
+      folderId?: string;
+    }
+  ): Promise<FileDocument> {
+    const created = new this.fileModel({
+      ownerId: new Types.ObjectId(ownerId),
+      folderId: data.folderId ? new Types.ObjectId(data.folderId) : undefined,
+      isFolder: false,
+      name: data.name,
+      mimeType: data.mimeType,
+      size: data.size,
+      storageKey: data.storageKey,
+      volumeId: data.volumeId
+    });
+    return created.save();
+  }
+
   toDto(file: FileDocument): FileItemDto {
+    const defaultVolume = getDefaultStorageVolume();
+    const rawVolumeId = file.volumeId ?? undefined;
+    const knownVolume = rawVolumeId ? getStorageVolumeById(rawVolumeId) : undefined;
+    const resolvedVolumeId = rawVolumeId ?? defaultVolume.id;
+    const volumeLabel = knownVolume?.label ?? (rawVolumeId || defaultVolume.label);
+
     return {
       id: file._id.toString(),
       ownerId: file.ownerId.toString(),
@@ -231,6 +322,8 @@ export class DriveService {
       mimeType: file.mimeType,
       size: file.size,
       storageKey: file.storageKey,
+      volumeId: resolvedVolumeId,
+      volumeLabel,
       createdAt: file.createdAt,
       updatedAt: file.updatedAt,
       deletedAt: file.deletedAt,
@@ -238,5 +331,17 @@ export class DriveService {
       parentId: file.folderId?.toString(),
       type: file.mimeType
     } as FileItemDto;
+  }
+
+  private async moveOnDisk(sourcePath: string, targetPath: string) {
+    try {
+      await fs.mkdir(dirname(targetPath), { recursive: true });
+      await fs.rename(sourcePath, targetPath);
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException;
+      if (err.code !== 'EXDEV') throw err;
+      await fs.copyFile(sourcePath, targetPath);
+      await fs.unlink(sourcePath);
+    }
   }
 }

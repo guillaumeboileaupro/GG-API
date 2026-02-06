@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   Post,
+  Patch,
   Put,
   Query,
   Res,
@@ -32,6 +33,11 @@ import { MailForwardDto } from './dto/mail-forward.dto';
 import { MailModifyDto } from './dto/mail-modify.dto';
 import { MailDraftDto } from './dto/mail-draft.dto';
 import { MailLabelDto } from './dto/mail-label.dto';
+import { CreateImapAccountDto } from './dto/mail-account.dto';
+import { ImapSmtpCreateDto, ImapSmtpTestDto } from './dto/mail-imap-smtp.dto';
+import { MailAccountsService } from './mail-accounts.service';
+import { MailUnifiedService } from './mail-unified.service';
+import { ImapService } from './imap.service';
 
 @ApiTags('mail')
 @ApiBearerAuth()
@@ -40,7 +46,10 @@ export class MailController {
   constructor(
     private readonly googleAuth: GoogleMailAuthService,
     private readonly gmail: GmailService,
-    private readonly csrf: MailCsrfService
+    private readonly csrf: MailCsrfService,
+    private readonly accounts: MailAccountsService,
+    private readonly unified: MailUnifiedService,
+    private readonly imap: ImapService
   ) {}
 
   @Get('google')
@@ -53,11 +62,194 @@ export class MailController {
   @Get('google/callback')
   async googleCallback(@Query('code') code: string, @Query('state') state: string, @Res() res: Response) {
     try {
-      await this.googleAuth.handleCallback(code, state);
+      const result = await this.googleAuth.handleCallback(code, state);
+      await this.accounts.upsertGmailAccount(result.ownerId, { googleSub: result.googleSub, email: result.email });
       return res.redirect(`${appConfig.appPublicUrl}/auth/google/callback?status=ok`);
     } catch {
       return res.redirect(`${appConfig.appPublicUrl}/auth/google/callback?status=error`);
     }
+  }
+
+  @Get('accounts')
+  @UseGuards(JwtAuthGuard)
+  async listAccounts(@CurrentUser() user: { userId: string }) {
+    return this.accounts.list(user.userId);
+  }
+
+  @Post('accounts/imap')
+  @UseGuards(JwtAuthGuard)
+  async createImapAccount(@CurrentUser() user: { userId: string }, @Body() body: CreateImapAccountDto) {
+    return this.accounts.createImap(user.userId, body);
+  }
+
+  @Post('accounts/imap-smtp/test')
+  @UseGuards(JwtAuthGuard)
+  async testImapSmtp(@Body() body: ImapSmtpTestDto) {
+    return this.imap.testImapSmtpConnection(body);
+  }
+
+  @Post('accounts/imap-smtp')
+  @UseGuards(JwtAuthGuard)
+  async createImapSmtpAccount(@CurrentUser() user: { userId: string }, @Body() body: ImapSmtpCreateDto) {
+    return this.accounts.createImapSmtp(user.userId, body);
+  }
+
+  @Patch('accounts/:id/default')
+  @UseGuards(JwtAuthGuard)
+  async setDefaultAccount(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    return this.accounts.setDefault(user.userId, id);
+  }
+
+  @Delete('accounts/:id')
+  @UseGuards(JwtAuthGuard)
+  async deleteAccount(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
+    await this.accounts.remove(user.userId, id);
+    return { ok: true };
+  }
+
+  @Get('unified/labels')
+  @UseGuards(JwtAuthGuard)
+  async unifiedLabels(@CurrentUser() user: { userId: string }, @Query('accountId') accountId?: string) {
+    return this.unified.listLabels(user.userId, accountId);
+  }
+
+  @Post('unified/labels')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedCreateLabel(
+    @CurrentUser() user: { userId: string },
+    @Query('accountId') accountId: string | undefined,
+    @Body() body: MailLabelDto
+  ) {
+    return this.unified.createLabel(user.userId, accountId, body);
+  }
+
+  @Get('unified/messages')
+  @UseGuards(JwtAuthGuard)
+  async unifiedMessages(
+    @CurrentUser() user: { userId: string },
+    @Query('accountId') accountId?: string,
+    @Query('label') label?: string,
+    @Query('pageToken') pageToken?: string,
+    @Query('q') q?: string
+  ) {
+    return this.unified.listMessages(user.userId, accountId, { label, pageToken, q });
+  }
+
+  @Get('unified/thread/:threadId')
+  @UseGuards(JwtAuthGuard)
+  async unifiedThread(
+    @CurrentUser() user: { userId: string },
+    @Param('threadId') threadId: string,
+    @Query('accountId') accountId?: string
+  ) {
+    return this.unified.getThread(user.userId, accountId, threadId);
+  }
+
+  @Get('unified/attachments/:messageId/:attachmentId')
+  @UseGuards(JwtAuthGuard)
+  async unifiedAttachment(
+    @CurrentUser() user: { userId: string },
+    @Param('messageId') messageId: string,
+    @Param('attachmentId') attachmentId: string,
+    @Query('accountId') accountId: string | undefined,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    const buffer = await this.unified.downloadAttachment(user.userId, accountId, messageId, attachmentId);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    return buffer;
+  }
+
+  @Post('unified/send')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedSend(
+    @CurrentUser() user: { userId: string },
+    @Query('accountId') accountId: string | undefined,
+    @Body() body: MailSendDto
+  ) {
+    return this.unified.send(user.userId, accountId, body as unknown as Record<string, unknown>);
+  }
+
+  @Post('unified/reply')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedReply(
+    @CurrentUser() user: { userId: string },
+    @Query('accountId') accountId: string | undefined,
+    @Body() body: MailReplyDto
+  ) {
+    return this.unified.reply(user.userId, accountId, body as unknown as Record<string, unknown>);
+  }
+
+  @Post('unified/forward')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedForward(
+    @CurrentUser() user: { userId: string },
+    @Query('accountId') accountId: string | undefined,
+    @Body() body: MailForwardDto
+  ) {
+    return this.unified.forward(user.userId, accountId, body as unknown as Record<string, unknown>);
+  }
+
+  @Post('unified/modify')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedModify(
+    @CurrentUser() user: { userId: string },
+    @Query('accountId') accountId: string | undefined,
+    @Body() body: MailModifyDto
+  ) {
+    return this.unified.modify(user.userId, accountId, body as any);
+  }
+
+  @Get('unified/drafts')
+  @UseGuards(JwtAuthGuard)
+  async unifiedDrafts(@CurrentUser() user: { userId: string }, @Query('accountId') accountId?: string) {
+    return this.unified.listDrafts(user.userId, accountId);
+  }
+
+  @Get('unified/drafts/:id')
+  @UseGuards(JwtAuthGuard)
+  async unifiedDraft(@CurrentUser() user: { userId: string }, @Param('id') id: string, @Query('accountId') accountId?: string) {
+    return this.unified.getDraft(user.userId, accountId, id);
+  }
+
+  @Post('unified/drafts')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedCreateDraft(
+    @CurrentUser() user: { userId: string },
+    @Query('accountId') accountId: string | undefined,
+    @Body() body: MailDraftDto
+  ) {
+    return this.unified.createDraft(user.userId, accountId, body as unknown as Record<string, unknown>);
+  }
+
+  @Put('unified/drafts/:id')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedUpdateDraft(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Query('accountId') accountId: string | undefined,
+    @Body() body: MailDraftDto
+  ) {
+    return this.unified.updateDraft(user.userId, accountId, id, body as unknown as Record<string, unknown>);
+  }
+
+  @Post('unified/drafts/:id/send')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedSendDraft(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Query('accountId') accountId: string | undefined
+  ) {
+    return this.unified.sendDraft(user.userId, accountId, id);
+  }
+
+  @Delete('unified/drafts/:id')
+  @UseGuards(JwtAuthGuard, MailCsrfGuard)
+  async unifiedDeleteDraft(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Query('accountId') accountId: string | undefined
+  ) {
+    return this.unified.deleteDraft(user.userId, accountId, id);
   }
 
   @Get('csrf')

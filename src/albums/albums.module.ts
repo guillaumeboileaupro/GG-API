@@ -4,11 +4,13 @@ import { Photo, PhotoSchema } from '../photos/schemas/photo.schema';
 import { AlbumsController } from './albums.controller';
 import { AlbumsService } from './albums.service';
 import { Album, AlbumSchema } from './schemas/album.schema';
+import { AlbumImage, AlbumImageSchema } from './schemas/album-image.schema';
 
 @Module({
   imports: [
     MongooseModule.forFeature([
       { name: Album.name, schema: AlbumSchema },
+      { name: AlbumImage.name, schema: AlbumImageSchema },
       { name: Photo.name, schema: PhotoSchema }
     ])
   ],

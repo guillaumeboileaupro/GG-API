@@ -27,13 +27,15 @@ export class WelcomeService {
         .sort({ createdAt: -1 })
         .limit(5)
         .exec(),
-      this.albumModel.find({ ownerId: owner }).sort({ updatedAt: -1 }).limit(5).exec()
+      this.albumModel.find({ userId: owner }).sort({ createdAt: -1 }).limit(5).exec()
     ]);
 
-    const photoIds = albums.flatMap((album) => album.photoIds || []).map((id) => id.toString());
-    const coverPhotos = photoIds.length
+    const coverIds = albums
+      .map((album) => album.coverImageId?.toString())
+      .filter((id): id is string => Boolean(id));
+    const coverPhotos = coverIds.length
       ? await this.photoModel
-          .find({ _id: { $in: photoIds.map((id) => new Types.ObjectId(id)) }, isDeleted: { $ne: true } })
+          .find({ _id: { $in: coverIds.map((id) => new Types.ObjectId(id)) }, isDeleted: { $ne: true } })
           .exec()
       : [];
     const coverMap = new Map(coverPhotos.map((photo) => [photo._id.toString(), photo]));
@@ -51,13 +53,13 @@ export class WelcomeService {
         createdAt: photo.createdAt?.toISOString()
       })),
       recentAlbums: albums.map((album) => {
-        const coverId = album.photoIds?.[0]?.toString();
+        const coverId = album.coverImageId?.toString();
         const coverPhoto = coverId ? coverMap.get(coverId) : undefined;
         return {
           id: album._id.toString(),
           name: album.name,
           coverPhotoUrl: coverPhoto ? `/photos/${coverPhoto._id.toString()}/thumbnail` : undefined,
-          updatedAt: album.updatedAt?.toISOString()
+          createdAt: album.createdAt?.toISOString()
         };
       })
     };
