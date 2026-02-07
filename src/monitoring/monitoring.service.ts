@@ -5,6 +5,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as os from 'os';
 import { promises as fs } from 'fs';
+import { appConfig } from '../common/config';
 import { getDefaultStorageVolume } from '../common/storage-volumes';
 import {
   MonitoringConfig,
@@ -39,8 +40,69 @@ type MonitoringDisk = {
   health: HealthStatus;
 };
 
+type MonitoringDiskListItem = {
+  id: string;
+  name: string;
+  mount: string;
+  fs: string;
+  totalGb: number;
+  usedGb: number;
+  freeGb: number;
+  percent: number;
+  model: string;
+  serial: string;
+  temp: number | null;
+  health: HealthStatus;
+};
+
+type MonitoringDiskVolume = {
+  name: string;
+  mount: string;
+  fsType: string;
+  total: number;
+  used: number;
+  free: number;
+  usedPercent: number;
+};
+
+type MonitoringDisksResponse = {
+  generatedAt: string;
+  items: MonitoringDiskListItem[];
+  warnings: string[];
+  volumes: MonitoringDiskVolume[];
+  specialMounts: MonitoringDiskVolume[];
+};
+
+type MonitoringNetworkResponse = {
+  generatedAt: string;
+  status: ConnectionStatus;
+  pingMs: number | null;
+  jitterMs: number | null;
+  loss: number | null;
+  sessions: number;
+  downloadMbps: number;
+  uploadMbps: number;
+};
+
+type MonitoringHealthResponse = {
+  status: 'ok';
+  time: string;
+  hostname: string;
+  uptimeSec: number;
+};
+
 type MonitoringSummary = {
   generatedAt: string;
+  hostname: string;
+  platform: string;
+  uptimeSec: number;
+  nodeVersion: string;
+  time: string;
+  host: {
+    hostname: string;
+    platform: string;
+    nodeVersion: string;
+  };
   connection: {
     status: ConnectionStatus;
     pingMs: number | null;
@@ -57,10 +119,20 @@ type MonitoringSummary = {
     loss: number | null;
   };
   cpu: {
+    cores: number;
+    load1: number;
+    load5: number;
+    load15: number;
     usage: number;
     temp: number | null;
     load: string;
     history: number[];
+  };
+  memory: {
+    total: number;
+    used: number;
+    free: number;
+    usedPercent: number;
   };
   ram: {
     usedGb: number;
@@ -92,10 +164,12 @@ type LsblkDevice = {
 
 type LsblkResponse = { blockdevices?: LsblkDevice[] };
 
-type DfUsage = { sizeGb: number; usedGb: number };
+type DfUsage = { sizeGb: number; usedGb: number; freeGb: number; fsType: string };
 
 @Injectable()
 export class MonitoringService {
+  private readonly historyLimit = 200;
+
   private history = {
     connection: [] as number[],
     download: [] as number[],
@@ -108,18 +182,32 @@ export class MonitoringService {
 
   async getSummary(): Promise<MonitoringSummary> {
     const generatedAt = new Date();
+    const generatedAtIso = generatedAt.toISOString();
+    const host = {
+      hostname: os.hostname(),
+      platform: `${os.platform()} ${os.release()}`,
+      nodeVersion: process.version
+    };
+    const [load1, load5, load15] = os.loadavg();
+    const uptimeSec = Math.floor(os.uptime());
+    const totalMemoryBytes = os.totalmem();
+    const freeMemoryBytes = os.freemem();
+    const usedMemoryBytes = Math.max(0, totalMemoryBytes - freeMemoryBytes);
+    const usedMemoryPercent = totalMemoryBytes
+      ? Number(((usedMemoryBytes / totalMemoryBytes) * 100).toFixed(2))
+      : 0;
 
     const [
       cpuUsage,
       cpuTemp,
       loadLabel,
-      memory,
+      ramInfo,
       uptimeHours,
       pingStats,
       networkSpeed,
       sessions,
       storageUsage,
-      disks,
+      disksResult,
       ports
     ] = await Promise.all([
       this.getCpuUsage(),
@@ -131,9 +219,10 @@ export class MonitoringService {
       this.getNetworkSpeed(),
       this.getActiveSessions(),
       this.getStorageUsage(),
-      this.getDiskList(),
+      this.getDiskListWithFallback(),
       this.getPorts()
     ]);
+    const disks = disksResult.disks;
 
     const pingMs = pingStats?.avg ?? null;
     const jitterMs = pingStats?.jitter ?? null;
@@ -149,7 +238,13 @@ export class MonitoringService {
     this.pushHistory(this.history.storage, storageUsage.percent);
 
     return {
-      generatedAt: generatedAt.toISOString(),
+      generatedAt: generatedAtIso,
+      hostname: host.hostname,
+      platform: host.platform,
+      uptimeSec,
+      nodeVersion: host.nodeVersion,
+      time: generatedAtIso,
+      host,
       connection: {
         status,
         pingMs,
@@ -166,12 +261,22 @@ export class MonitoringService {
         loss
       },
       cpu: {
+        cores: os.cpus().length,
+        load1: Number(load1.toFixed(2)),
+        load5: Number(load5.toFixed(2)),
+        load15: Number(load15.toFixed(2)),
         usage: cpuUsage,
         temp: cpuTemp,
         load: loadLabel,
         history: [...this.history.cpu]
       },
-      ram: memory,
+      memory: {
+        total: totalMemoryBytes,
+        used: usedMemoryBytes,
+        free: freeMemoryBytes,
+        usedPercent: usedMemoryPercent
+      },
+      ram: ramInfo,
       storage: {
         usedGb: storageUsage.usedGb,
         totalGb: storageUsage.totalGb,
@@ -180,6 +285,81 @@ export class MonitoringService {
         disks
       },
       ports
+    };
+  }
+
+  async getDisks(): Promise<MonitoringDisksResponse> {
+    const result = await this.getDiskListWithFallback();
+    const mounts = new Set(this.requiredMounts());
+    const volumes: MonitoringDiskVolume[] = result.disks.map((disk) => {
+      const total = disk.sizeGb;
+      const used = disk.usedGb;
+      const free = Math.max(0, Number((total - used).toFixed(2)));
+      const usedPercent = total ? Math.round((used / total) * 100) : 0;
+      return {
+        name: disk.name,
+        mount: disk.mount,
+        fsType: disk.fs,
+        total,
+        used,
+        free,
+        usedPercent
+      };
+    });
+    const specialMounts = volumes.filter((volume) => volume.mount && mounts.has(volume.mount));
+    return {
+      generatedAt: new Date().toISOString(),
+      items: result.disks.map((disk) => {
+        const totalGb = disk.sizeGb;
+        const usedGb = disk.usedGb;
+        const freeGb = Math.max(0, Number((totalGb - usedGb).toFixed(2)));
+        const percent = totalGb ? Math.round((usedGb / totalGb) * 100) : 0;
+        return {
+          id: disk.id,
+          name: disk.name,
+          mount: disk.mount,
+          fs: disk.fs,
+          totalGb,
+          usedGb,
+          freeGb,
+          percent,
+          model: disk.model,
+          serial: disk.serial,
+          temp: disk.temp,
+          health: disk.health
+        };
+      }),
+      warnings: result.warnings,
+      volumes,
+      specialMounts
+    };
+  }
+
+  async getNetwork(): Promise<MonitoringNetworkResponse> {
+    const [pingStats, networkSpeed, sessions] = await Promise.all([
+      this.getPingStats(),
+      this.getNetworkSpeed(),
+      this.getActiveSessions()
+    ]);
+
+    return {
+      generatedAt: new Date().toISOString(),
+      status: this.resolveConnectionStatus(pingStats),
+      pingMs: pingStats?.avg ?? null,
+      jitterMs: pingStats?.jitter ?? null,
+      loss: pingStats?.loss ?? null,
+      sessions,
+      downloadMbps: networkSpeed.downloadMbps,
+      uploadMbps: networkSpeed.uploadMbps
+    };
+  }
+
+  async getHealth(): Promise<MonitoringHealthResponse> {
+    return {
+      status: 'ok',
+      time: new Date().toISOString(),
+      hostname: os.hostname(),
+      uptimeSec: Math.floor(os.uptime())
     };
   }
 
@@ -261,7 +441,7 @@ export class MonitoringService {
     return { current, peak, data };
   }
 
-  private pushHistory(target: number[], value: number, limit = 12) {
+  private pushHistory(target: number[], value: number, limit = this.historyLimit) {
     target.push(Number.isFinite(value) ? value : 0);
     while (target.length > limit) target.shift();
   }
@@ -439,8 +619,11 @@ export class MonitoringService {
     }
   }
 
-  private async getDiskList(): Promise<MonitoringDisk[]> {
+  private async getDiskListWithFallback(): Promise<{ disks: MonitoringDisk[]; warnings: string[] }> {
     const dfMap = await this.getDfMap();
+    const warnings: string[] = [];
+    const disks: MonitoringDisk[] = [];
+
     try {
       const { stdout } = await execFileAsync('lsblk', [
         '-J',
@@ -451,36 +634,61 @@ export class MonitoringService {
       const parsed = JSON.parse(stdout) as LsblkResponse;
       const devices = parsed.blockdevices ?? [];
       let index = 1;
-      const disks: MonitoringDisk[] = [];
       for (const device of devices) {
         if (device.type !== 'disk') continue;
         const mountInfo = this.findMountInfo(device);
         const mount = mountInfo?.mountpoint ?? '';
-        const fsType = mountInfo?.fstype ?? '';
         const usage = mount ? dfMap[mount] : undefined;
-        const sizeGb = this.bytesToGb(this.parseNumber(device.size));
+        const sizeGb = this.bytesToGb(this.parseNumber(device.size)) || usage?.sizeGb || 0;
         const usedGb = usage?.usedGb ?? 0;
         const usedPercent = sizeGb ? Math.round((usedGb / sizeGb) * 100) : 0;
-        const health = this.healthFromPercent(usedPercent);
         const temp = await this.getDiskTemp(device.name);
         disks.push({
-          id: device.name,
-          name: `Disque ${index}`,
+          id: device.name || `disk-${index}`,
+          name: `Disk ${index}`,
           model: device.model ?? '',
           serial: device.serial ?? '',
           mount,
-          fs: fsType,
+          fs: mountInfo?.fstype || usage?.fsType || '',
           sizeGb,
           usedGb,
           temp,
-          health
+          health: this.healthFromPercent(usedPercent)
         });
         index += 1;
       }
-      return disks;
     } catch {
-      return [];
+      warnings.push('lsblk unavailable');
     }
+
+    const requiredMounts = this.requiredMounts();
+    let mountIndex = disks.length + 1;
+    for (const mount of requiredMounts) {
+      if (!mount) continue;
+      if (disks.some((disk) => disk.mount === mount)) continue;
+      const usage = dfMap[mount];
+      if (!usage) continue;
+      const usedPercent = usage.sizeGb ? Math.round((usage.usedGb / usage.sizeGb) * 100) : 0;
+      disks.push({
+        id: `mount-${mount.replace(/[^\w.-]+/g, '_') || 'root'}`,
+        name: mount === '/' ? 'Root FS' : `Mount ${mountIndex}`,
+        model: '',
+        serial: '',
+        mount,
+        fs: usage.fsType,
+        sizeGb: usage.sizeGb,
+        usedGb: usage.usedGb,
+        temp: null,
+        health: this.healthFromPercent(usedPercent)
+      });
+      mountIndex += 1;
+    }
+
+    if (!disks.length) {
+      warnings.push('disk usage unavailable');
+    }
+
+    return { disks, warnings };
   }
 
   private findMountInfo(device: LsblkDevice): { mountpoint: string; fstype: string } | null {
@@ -527,24 +735,43 @@ export class MonitoringService {
 
   private async getDfMap(): Promise<Record<string, DfUsage>> {
     try {
-      const { stdout } = await execFileAsync('df', ['-kP']);
+      const { stdout } = await execFileAsync('df', ['-kPT']);
       const lines = stdout.trim().split('\n').slice(1);
       const map: Record<string, DfUsage> = {};
       for (const line of lines) {
         const parts = line.trim().split(/\s+/);
-        if (parts.length < 6) continue;
-        const sizeKb = parseInt(parts[1], 10) || 0;
-        const usedKb = parseInt(parts[2], 10) || 0;
-        const mount = parts[5];
+        if (parts.length < 7) continue;
+        const fsType = parts[1] || '';
+        const sizeKb = parseInt(parts[2], 10) || 0;
+        const usedKb = parseInt(parts[3], 10) || 0;
+        const freeKb = parseInt(parts[4], 10) || 0;
+        const mount = parts[6];
+        if (!mount) continue;
         map[mount] = {
           sizeGb: this.kbToGb(sizeKb),
-          usedGb: this.kbToGb(usedKb)
+          usedGb: this.kbToGb(usedKb),
+          freeGb: this.kbToGb(freeKb),
+          fsType
         };
       }
       return map;
     } catch {
       return {};
     }
+  }
+
+  private requiredMounts(): string[] {
+    const mounts = new Set<string>();
+    mounts.add('/');
+    mounts.add('/data');
+
+    const defaultVolumeMount = getDefaultStorageVolume().mountPath;
+    if (defaultVolumeMount) mounts.add(defaultVolumeMount);
+
+    const storageRoot = (appConfig.storageRoot || '').trim();
+    if (storageRoot) mounts.add(storageRoot);
+
+    return Array.from(mounts).filter(Boolean);
   }
 
   private delay(ms: number) {
