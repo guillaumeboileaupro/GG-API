@@ -20,6 +20,11 @@ import { HealthModule } from './health/health.module';
 import { MonitoringModule } from './monitoring/monitoring.module';
 import { StorageModule } from './storage/storage.module';
 import { AdminModule } from './admin/admin.module';
+import { CvModule } from './cv/cv.module';
+import { FilesModule } from './files/files.module';
+import { ContactsModule } from './contacts/contacts.module';
+import { PublicContactModule } from './public-contact/public-contact.module';
+import { WeatherModule } from './weather/weather.module';
 
 @Module({
   imports: [
@@ -41,7 +46,12 @@ import { AdminModule } from './admin/admin.module';
     SettingsModule,
     MonitoringModule,
     StorageModule,
-    AdminModule
+    AdminModule,
+    CvModule,
+    FilesModule,
+    ContactsModule,
+    PublicContactModule,
+    WeatherModule
   ],
   providers: [AuthorizationService]
 })

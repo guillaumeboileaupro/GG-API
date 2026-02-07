@@ -5,7 +5,7 @@
     "paths": {
       "personal-cloud-shared": ["../personal-cloud-shared/src/index.ts"]
     },
-    "types": ["node", "jest"],
+    "types": ["node", "jest", "express", "multer"],
     "esModuleInterop": true,
     "emitDecoratorMetadata": true
   },
