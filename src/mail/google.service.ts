@@ -1,13 +1,22 @@
-import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+  UnauthorizedException
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { google } from 'googleapis';
 import { Model, Types } from 'mongoose';
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync } from 'crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync } from 'crypto';
 import { appConfig } from '../common/config';
 import { GoogleToken, GoogleTokenDocument } from './schemas/google-token.schema';
 
 type StoredToken = {
   accessToken: string;
+  accessTokenEnc?: string;
+  accessTokenIv?: string;
+  accessTokenTag?: string;
   refreshTokenEnc: string;
   refreshTokenIv: string;
   refreshTokenTag: string;
@@ -17,49 +26,78 @@ type StoredToken = {
   email: string;
 };
 
+type GoogleAuthStatus = {
+  connected: boolean;
+  email?: string;
+  googleSub?: string;
+  scopes?: string[];
+  lastConnectedAt?: string;
+  updatedAt?: string;
+};
+
 @Injectable()
 export class GoogleMailAuthService {
+  private readonly logger = new Logger(GoogleMailAuthService.name);
+  private readonly oauthState = new Map<string, { ownerId: string; codeVerifier: string; issuedAt: number }>();
+
   constructor(@InjectModel(GoogleToken.name) private readonly tokenModel: Model<GoogleTokenDocument>) {}
 
   createAuthUrl(ownerId: string) {
     const client = this.createClient();
-    const state = this.signState(ownerId);
-    return client.generateAuthUrl({
+    this.cleanupOauthState();
+    const state = this.createState(ownerId);
+    const authOptions: any = {
       access_type: 'offline',
       prompt: 'consent',
-      scope: [
-        'https://www.googleapis.com/auth/gmail.modify',
-        'https://www.googleapis.com/auth/gmail.send'
-      ],
+      scope: appConfig.googleScopes,
       include_granted_scopes: true,
       state
-    });
+    };
+    if (appConfig.oauthPkceRequired) {
+      const verifier = this.createPkceVerifier();
+      this.oauthState.set(state, { ownerId, codeVerifier: verifier, issuedAt: Date.now() });
+      authOptions.code_challenge = this.createPkceChallenge(verifier);
+      authOptions.code_challenge_method = 'S256';
+    } else {
+      this.oauthState.set(state, { ownerId, codeVerifier: '', issuedAt: Date.now() });
+    }
+    return client.generateAuthUrl(authOptions);
   }
 
   async handleCallback(code: string, state: string) {
-    const ownerId = this.verifyState(state);
+    const flow = this.consumeState(state);
     const client = this.createClient();
-    const { tokens } = await client.getToken(code);
+    const tokenPayload = appConfig.oauthPkceRequired
+      ? { code, codeVerifier: flow.codeVerifier, redirect_uri: appConfig.googleRedirectUri }
+      : code;
+    const { tokens } = await client.getToken(tokenPayload as any);
     if (!tokens.access_token || !tokens.expiry_date) {
+      this.logger.warn(`Google callback failed: missing access token owner=${flow.ownerId}`);
       throw new BadRequestException('Missing access token');
     }
+    this.assertGrantedScopes(tokens.scope);
     client.setCredentials(tokens);
     const oauth2 = google.oauth2({ version: 'v2', auth: client });
     const info = await oauth2.userinfo.get();
     const googleSub = info.data.id;
     const email = info.data.email;
     if (!googleSub || !email) {
+      this.logger.warn(`Google callback failed: missing userinfo owner=${flow.ownerId}`);
       throw new BadRequestException('Unable to fetch user info');
     }
 
     const refreshToken = tokens.refresh_token;
+    const accessEncrypted = this.encrypt(tokens.access_token);
     const stored = await this.tokenModel
-      .findOne({ ownerId: new Types.ObjectId(ownerId), googleSub })
+      .findOne({ ownerId: new Types.ObjectId(flow.ownerId), googleSub })
       .exec();
     const encrypted = refreshToken ? this.encrypt(refreshToken) : undefined;
 
     if (stored) {
-      stored.accessToken = tokens.access_token;
+      stored.accessToken = '';
+      stored.accessTokenEnc = accessEncrypted.enc;
+      stored.accessTokenIv = accessEncrypted.iv;
+      stored.accessTokenTag = accessEncrypted.tag;
       stored.expiryDate = tokens.expiry_date;
       stored.scope = tokens.scope ?? stored.scope;
       stored.email = email;
@@ -69,7 +107,7 @@ export class GoogleMailAuthService {
         stored.refreshTokenTag = encrypted.tag;
       }
       await stored.save();
-      return { ownerId, email, googleSub };
+      return { ownerId: flow.ownerId, email, googleSub };
     }
 
     if (!encrypted) {
@@ -77,10 +115,13 @@ export class GoogleMailAuthService {
     }
 
     const created = new this.tokenModel({
-      ownerId: new Types.ObjectId(ownerId),
+      ownerId: new Types.ObjectId(flow.ownerId),
       googleSub,
       email,
-      accessToken: tokens.access_token,
+      accessToken: '',
+      accessTokenEnc: accessEncrypted.enc,
+      accessTokenIv: accessEncrypted.iv,
+      accessTokenTag: accessEncrypted.tag,
       expiryDate: tokens.expiry_date,
       scope: tokens.scope ?? '',
       refreshTokenEnc: encrypted.enc,
@@ -88,7 +129,51 @@ export class GoogleMailAuthService {
       refreshTokenTag: encrypted.tag
     });
     await created.save();
-    return { ownerId, email, googleSub };
+    return { ownerId: flow.ownerId, email, googleSub };
+  }
+
+  async getStatus(ownerId: string): Promise<GoogleAuthStatus> {
+    const stored = await this.tokenModel
+      .findOne({ ownerId: new Types.ObjectId(ownerId) })
+      .sort({ updatedAt: -1 })
+      .exec();
+
+    if (!stored) {
+      return { connected: false };
+    }
+
+    return {
+      connected: true,
+      email: stored.email,
+      googleSub: stored.googleSub,
+      scopes: this.parseScopes(stored.scope),
+      lastConnectedAt: stored.updatedAt ? stored.updatedAt.toISOString() : undefined,
+      updatedAt: stored.updatedAt ? stored.updatedAt.toISOString() : undefined
+    };
+  }
+
+  async disconnect(ownerId: string): Promise<{ ok: true }> {
+    const tokens = await this.tokenModel
+      .find({ ownerId: new Types.ObjectId(ownerId) })
+      .exec();
+
+    for (const stored of tokens) {
+      const refreshToken = this.decrypt({
+        enc: stored.refreshTokenEnc,
+        iv: stored.refreshTokenIv,
+        tag: stored.refreshTokenTag
+      });
+      const client = this.createClient();
+      client.setCredentials({ refresh_token: refreshToken });
+      try {
+        await client.revokeCredentials();
+      } catch {
+        // Ignore revoke failures and continue cleanup.
+      }
+    }
+
+    await this.tokenModel.deleteMany({ ownerId: new Types.ObjectId(ownerId) }).exec();
+    return { ok: true };
   }
 
   async getAuthorizedClient(ownerId: string, googleSub?: string) {
@@ -107,9 +192,10 @@ export class GoogleMailAuthService {
       iv: stored.refreshTokenIv,
       tag: stored.refreshTokenTag
     });
+    const accessToken = this.resolveAccessToken(stored);
     const client = this.createClient();
     client.setCredentials({
-      access_token: stored.accessToken,
+      access_token: accessToken || undefined,
       refresh_token: refreshToken,
       expiry_date: stored.expiryDate
     });
@@ -118,17 +204,21 @@ export class GoogleMailAuthService {
       const refreshed = await client.getAccessToken();
       const token = refreshed?.token;
       if (token) {
-        stored.accessToken = token;
+        const encryptedAccess = this.encrypt(token);
+        stored.accessToken = '';
+        stored.accessTokenEnc = encryptedAccess.enc;
+        stored.accessTokenIv = encryptedAccess.iv;
+        stored.accessTokenTag = encryptedAccess.tag;
         stored.expiryDate = client.credentials.expiry_date ?? stored.expiryDate;
         await stored.save();
       }
     }
-    return { client, email: stored.email };
+    return { client, email: stored.email, scopes: this.parseScopes(stored.scope) };
   }
 
   private createClient() {
     if (!appConfig.googleClientId || !appConfig.googleClientSecret) {
-      throw new BadRequestException('Google OAuth not configured');
+      throw new ServiceUnavailableException({ error: 'google_not_configured' });
     }
     return new google.auth.OAuth2(
       appConfig.googleClientId,
@@ -137,13 +227,13 @@ export class GoogleMailAuthService {
     );
   }
 
-  private signState(ownerId: string) {
+  private createState(ownerId: string) {
     const payload = `${ownerId}:${Date.now()}:${randomBytes(6).toString('hex')}`;
     const sig = createHmac('sha256', appConfig.sessionSecret).update(payload).digest('hex');
     return Buffer.from(`${payload}.${sig}`).toString('base64url');
   }
 
-  private verifyState(state: string) {
+  private consumeState(state: string) {
     const decoded = Buffer.from(state, 'base64url').toString('utf8');
     const [payload, sig] = decoded.split('.');
     if (!payload || !sig) {
@@ -157,7 +247,71 @@ export class GoogleMailAuthService {
     if (!ownerId) {
       throw new BadRequestException('Invalid state payload');
     }
-    return ownerId;
+    const flow = this.oauthState.get(state);
+    if (!flow) {
+      throw new BadRequestException('Invalid state session');
+    }
+    this.oauthState.delete(state);
+    if (flow.ownerId !== ownerId) {
+      throw new BadRequestException('Invalid state owner');
+    }
+    if (Date.now() - flow.issuedAt > appConfig.oauthStateTtlMs) {
+      throw new BadRequestException('Expired state');
+    }
+    return flow;
+  }
+
+  private cleanupOauthState() {
+    const threshold = Date.now() - appConfig.oauthStateTtlMs;
+    for (const [state, flow] of this.oauthState.entries()) {
+      if (flow.issuedAt < threshold) {
+        this.oauthState.delete(state);
+      }
+    }
+  }
+
+  private createPkceVerifier(): string {
+    return randomBytes(64).toString('base64url');
+  }
+
+  private createPkceChallenge(verifier: string): string {
+    return createHash('sha256').update(verifier).digest('base64url');
+  }
+
+  private assertGrantedScopes(scopeRaw?: string | null): void {
+    const granted = this.parseScopes(scopeRaw || '');
+    if (!granted.length) return;
+    const allowed = new Set([
+      ...appConfig.googleScopes,
+      'https://www.googleapis.com/auth/userinfo.email',
+      'https://www.googleapis.com/auth/userinfo.profile'
+    ]);
+    const unexpected = granted.filter((scope) => !allowed.has(scope));
+    if (unexpected.length) {
+      throw new BadRequestException('Unexpected OAuth scope granted');
+    }
+  }
+
+  private parseScopes(scopes: string) {
+    return (scopes || '')
+      .split(/\s+/)
+      .map((scope) => scope.trim())
+      .filter(Boolean);
+  }
+
+  private resolveAccessToken(stored: StoredToken): string {
+    if (stored.accessTokenEnc && stored.accessTokenIv && stored.accessTokenTag) {
+      try {
+        return this.decrypt({
+          enc: stored.accessTokenEnc,
+          iv: stored.accessTokenIv,
+          tag: stored.accessTokenTag
+        });
+      } catch {
+        // fallback below for backward compatibility with legacy plain tokens
+      }
+    }
+    return stored.accessToken || '';
   }
 
   private encrypt(token: string) {

@@ -1,19 +1,95 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, Logger, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Request, Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
+import { appConfig } from '../common/config';
+import { MailAccountsService } from './mail-accounts.service';
 import { GoogleMailAuthService } from './google.service';
 
 @ApiTags('auth')
 @ApiBearerAuth()
 @Controller('auth/google')
 export class AuthGoogleController {
-  constructor(private readonly googleAuth: GoogleMailAuthService) {}
+  private readonly logger = new Logger(AuthGoogleController.name);
+
+  constructor(
+    private readonly googleAuth: GoogleMailAuthService,
+    private readonly accounts: MailAccountsService
+  ) {}
 
   @Get('start')
   @UseGuards(JwtAuthGuard)
-  async start(@CurrentUser() user: { userId: string }) {
-    const url = this.googleAuth.createAuthUrl(user.userId);
-    return { url };
+  async start(@CurrentUser() user: { userId: string }, @Req() req: Request, @Res() res: Response) {
+    const accepts = String(req.headers['accept'] ?? '');
+    const accountPageBase = `${appConfig.frontendBaseUrl.replace(/\/+$/, '')}/compte`;
+    try {
+      const url = this.googleAuth.createAuthUrl(user.userId);
+      if (accepts.includes('text/html')) {
+        return res.redirect(302, url);
+      }
+      return res.json({ url });
+    } catch (error) {
+      this.logger.warn(`Google OAuth start failed user=${user.userId}`);
+      if (accepts.includes('text/html')) {
+        const reason =
+          (error as any)?.response?.error ||
+          (error as any)?.response?.message ||
+          'google_oauth_start_failed';
+        const params = new URLSearchParams({ google: 'error', reason: String(reason) });
+        return res.redirect(302, `${accountPageBase}?${params.toString()}`);
+      }
+      throw error;
+    }
+  }
+
+  @Get('callback')
+  async callback(
+    @Query('code') code: string,
+    @Query('state') state: string,
+    @Res() res: Response,
+    @Query('error') oauthError?: string,
+    @Query('error_description') oauthErrorDescription?: string
+  ) {
+    const accountPageBase = `${appConfig.frontendBaseUrl.replace(/\/+$/, '')}/compte`;
+    if (oauthError) {
+      this.logger.warn(`Google OAuth callback error=${oauthError}`);
+      const params = new URLSearchParams({
+        google: 'error',
+        reason: oauthError
+      });
+      if (oauthErrorDescription) {
+        params.set('description', oauthErrorDescription);
+      }
+      return res.redirect(302, `${accountPageBase}?${params.toString()}`);
+    }
+
+    try {
+      const result = await this.googleAuth.handleCallback(code, state);
+      await this.accounts.upsertGmailAccount(result.ownerId, { googleSub: result.googleSub, email: result.email });
+      const params = new URLSearchParams({
+        google: 'connected'
+      });
+      return res.redirect(302, `${accountPageBase}?${params.toString()}`);
+    } catch {
+      this.logger.warn('Google OAuth callback failed');
+      const params = new URLSearchParams({
+        google: 'error',
+        reason: 'oauth_callback_failed'
+      });
+      return res.redirect(302, `${accountPageBase}?${params.toString()}`);
+    }
+  }
+
+  @Get('status')
+  @UseGuards(JwtAuthGuard)
+  async status(@CurrentUser() user: { userId: string }) {
+    return this.googleAuth.getStatus(user.userId);
+  }
+
+  @Post('disconnect')
+  @UseGuards(JwtAuthGuard)
+  async disconnect(@CurrentUser() user: { userId: string }) {
+    return this.googleAuth.disconnect(user.userId);
   }
 }

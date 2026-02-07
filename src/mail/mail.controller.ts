@@ -61,12 +61,19 @@ export class MailController {
 
   @Get('google/callback')
   async googleCallback(@Query('code') code: string, @Query('state') state: string, @Res() res: Response) {
+    const accountPageBase = `${appConfig.frontendBaseUrl.replace(/\/+$/, '')}/compte`;
     try {
       const result = await this.googleAuth.handleCallback(code, state);
       await this.accounts.upsertGmailAccount(result.ownerId, { googleSub: result.googleSub, email: result.email });
-      return res.redirect(`${appConfig.appPublicUrl}/auth/google/callback?status=ok`);
+      const params = new URLSearchParams({
+        google: 'connected'
+      });
+      return res.redirect(302, `${accountPageBase}?${params.toString()}`);
     } catch {
-      return res.redirect(`${appConfig.appPublicUrl}/auth/google/callback?status=error`);
+      const params = new URLSearchParams({
+        google: 'error'
+      });
+      return res.redirect(302, `${accountPageBase}?${params.toString()}`);
     }
   }
 

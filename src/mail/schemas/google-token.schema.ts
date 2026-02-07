@@ -17,6 +17,15 @@ export class GoogleToken {
   @Prop({ default: '' })
   accessToken!: string;
 
+  @Prop({ default: '' })
+  accessTokenEnc!: string;
+
+  @Prop({ default: '' })
+  accessTokenIv!: string;
+
+  @Prop({ default: '' })
+  accessTokenTag!: string;
+
   @Prop({ default: 0 })
   expiryDate!: number;
 

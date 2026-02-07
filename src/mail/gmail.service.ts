@@ -66,14 +66,19 @@ export class GmailService {
     return resp.data;
   }
 
-  async listMessages(ownerId: string, params: { label?: string; pageToken?: string; q?: string }, googleSub?: string) {
+  async listMessages(
+    ownerId: string,
+    params: { label?: string; pageToken?: string; q?: string; max?: number },
+    googleSub?: string
+  ) {
     const gmail = await this.getGmail(ownerId, googleSub);
+    const maxResults = Math.max(1, Math.min(100, params.max ?? 20));
     const listResp = await gmail.users.messages.list({
       userId: 'me',
       labelIds: params.label ? [params.label] : undefined,
       pageToken: params.pageToken,
       q: params.q,
-      maxResults: 20
+      maxResults
     });
     const messages = listResp.data.messages ?? [];
     const items = await Promise.all(
@@ -143,6 +148,35 @@ export class GmailService {
       };
     });
     return { id: thread.id!, messages };
+  }
+
+  async getMessage(ownerId: string, messageId: string, googleSub?: string) {
+    const gmail = await this.getGmail(ownerId, googleSub);
+    const resp = await gmail.users.messages.get({ userId: 'me', id: messageId, format: 'full' });
+    const message = resp.data;
+    const headers = message.payload?.headers ?? [];
+    const { bodyText, bodyHtml, attachments } = extractBodies(message.payload);
+    return {
+      id: message.id ?? '',
+      threadId: message.threadId ?? '',
+      snippet: message.snippet ?? '',
+      from: getHeader(headers, 'from'),
+      to: getHeader(headers, 'to'),
+      cc: getHeader(headers, 'cc'),
+      bcc: getHeader(headers, 'bcc'),
+      subject: getHeader(headers, 'subject'),
+      date: getHeader(headers, 'date'),
+      headers: headers.map((header) => ({
+        name: header.name ?? '',
+        value: header.value ?? ''
+      })),
+      labelIds: message.labelIds ?? [],
+      unread: (message.labelIds ?? []).includes('UNREAD'),
+      starred: (message.labelIds ?? []).includes('STARRED'),
+      bodyText,
+      bodyHtml,
+      attachments
+    };
   }
 
   async send(ownerId: string, payload: MailAddressPayload, googleSub?: string) {
