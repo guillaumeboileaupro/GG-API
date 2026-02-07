@@ -1,13 +1,34 @@
-import { Body, Controller, Get, Post, Query, Res, UseGuards, BadRequestException, ForbiddenException } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  ForbiddenException,
+  Get,
+  Put,
+  Patch,
+  Post,
+  Query,
+  Res,
+  StreamableFile,
+  UploadedFiles,
+  UseFilters,
+  UseGuards,
+  UseInterceptors
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import { AnyFilesInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { Response } from 'express';
 import { createReadStream, promises as fs } from 'fs';
-import { StreamableFile } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
+import { appConfig } from '../common/config';
+import { getStorageUsage } from '../common/storage-usage';
 import { getStorageVolumeById, getStorageVolumes } from '../common/storage-volumes';
-import { StorageService } from './storage.service';
 import { AclRulesService } from '../admin/acl-rules.service';
+import { MulterExceptionFilter } from '../files/filters/multer-exception.filter';
+import { StorageService } from './storage.service';
 
 type StorageVolumeDto = {
   id: string;
@@ -16,15 +37,52 @@ type StorageVolumeDto = {
   storageType: 'nas' | 'ftp' | 'local';
 };
 
+type StorageDiskDto = {
+  diskId: string;
+  label: string;
+  type: 'nas' | 'local';
+  capacity?: number;
+  free?: number;
+};
+
 type StorageTreeQuery = {
+  diskId?: string;
   volumeId?: string;
   path?: string;
 };
 
 type StorageEnsureTargetDto = {
+  diskId?: string;
   volumeId?: string;
   path?: string;
   type?: 'file' | 'folder';
+};
+
+type StorageCreateFolderDto = {
+  diskId?: string;
+  volumeId?: string;
+  parentPath?: string;
+  name?: string;
+  path?: string;
+};
+
+type StorageUploadDto = {
+  diskId?: string;
+  volumeId?: string;
+  path?: string;
+};
+
+type StorageDeleteDto = {
+  diskId?: string;
+  volumeId?: string;
+  path?: string;
+};
+
+type StorageMoveDto = {
+  diskId?: string;
+  volumeId?: string;
+  from?: string;
+  to?: string;
 };
 
 @ApiTags('storage')
@@ -36,6 +94,35 @@ export class StorageController {
     private readonly storageService: StorageService,
     private readonly aclRules: AclRulesService
   ) {}
+
+  private resolveVolumeId(diskId?: string | null, volumeId?: string | null): string {
+    const resolved = String(diskId ?? volumeId ?? '').trim();
+    if (!resolved) {
+      throw new BadRequestException('diskId is required');
+    }
+    return resolved;
+  }
+
+  private async assertAccess(
+    user: { userId: string; role: string },
+    volumeId: string,
+    permission: 'read' | 'write'
+  ) {
+    const volume = getStorageVolumeById(volumeId);
+    if (!volume) {
+      throw new BadRequestException('Invalid volume');
+    }
+    const allowed = await this.aclRules.canAccess(
+      { userId: user.userId, role: user.role },
+      volume.storageType,
+      volume.storageType === 'local' ? null : volume.id,
+      permission
+    );
+    if (!allowed) {
+      throw new ForbiddenException('Access denied');
+    }
+    return volume;
+  }
 
   @Get('volumes')
   async listVolumes(@CurrentUser() user: { userId: string; role: string }): Promise<{ items: StorageVolumeDto[] }> {
@@ -60,61 +147,176 @@ export class StorageController {
     return { items };
   }
 
+  @Get('disks')
+  async listDisks(@CurrentUser() user: { userId: string; role: string }): Promise<StorageDiskDto[]> {
+    const volumes = getStorageVolumes();
+    const items: StorageDiskDto[] = [];
+    for (const volume of volumes) {
+      const allowed = await this.aclRules.canAccess(
+        user,
+        volume.storageType,
+        volume.storageType === 'local' ? null : volume.id,
+        'read'
+      );
+      if (!allowed) continue;
+      const usage = await getStorageUsage(volume.mountPath);
+      items.push({
+        diskId: volume.id,
+        label: volume.label,
+        type: volume.storageType === 'local' ? 'local' : 'nas',
+        capacity: usage?.totalGb,
+        free: usage?.availableGb
+      });
+    }
+    return items;
+  }
+
   @Get('tree')
   async listTree(
     @CurrentUser() user: { userId: string; role: string },
     @Query() query: StorageTreeQuery
   ) {
-    if (!query?.volumeId) {
-      throw new BadRequestException('volumeId is required');
-    }
-    const volume = getStorageVolumeById(query.volumeId);
-    if (!volume) {
-      throw new BadRequestException('Invalid volume');
-    }
-    const allowed = await this.aclRules.canAccess(
-      { userId: user.userId, role: user.role },
-      volume.storageType,
-      volume.storageType === 'local' ? null : volume.id,
-      'read'
-    );
-    if (!allowed) {
-      throw new ForbiddenException('Access denied');
-    }
-    const items = await this.storageService.listEntries(user.userId, query.volumeId, query.path);
-    return { items };
+    const volumeId = this.resolveVolumeId(query.diskId, query.volumeId);
+    await this.assertAccess(user, volumeId, 'read');
+
+    const items = await this.storageService.listEntries(user.userId, volumeId, query.path);
+    return { diskId: volumeId, path: query.path || '', items };
+  }
+
+  @Get('download')
+  async download(
+    @CurrentUser() user: { userId: string; role: string },
+    @Query('diskId') diskId: string,
+    @Query('volumeId') volumeId: string,
+    @Query('path') path: string,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    return this.streamFile(user, this.resolveVolumeId(diskId, volumeId), path, true, res);
   }
 
   @Get('file')
   async openFile(
     @CurrentUser() user: { userId: string; role: string },
+    @Query('diskId') diskId: string,
     @Query('volumeId') volumeId: string,
     @Query('path') path: string,
     @Query('download') download: string | undefined,
     @Res({ passthrough: true }) res: Response
   ) {
-    if (!volumeId || !path) {
-      throw new BadRequestException('volumeId and path are required');
+    return this.streamFile(user, this.resolveVolumeId(diskId, volumeId), path, Boolean(download), res);
+  }
+
+  @Post('folders')
+  async createFolder(
+    @CurrentUser() user: { userId: string; role: string },
+    @Body() body: StorageCreateFolderDto
+  ) {
+    const volumeId = this.resolveVolumeId(body?.diskId, body?.volumeId);
+    await this.assertAccess(user, volumeId, 'write');
+
+    if (body?.name) {
+      return this.storageService.createFolder(user.userId, volumeId, body.parentPath || '', body.name);
     }
-    const volume = getStorageVolumeById(volumeId);
-    if (!volume) {
-      throw new BadRequestException('Invalid volume');
+    if (body?.path) {
+      return this.storageService.createFolderAtPath(user.userId, volumeId, body.path);
     }
-    const allowed = await this.aclRules.canAccess(
-      { userId: user.userId, role: user.role },
-      volume.storageType,
-      volume.storageType === 'local' ? null : volume.id,
-      'read'
-    );
-    if (!allowed) {
-      throw new ForbiddenException('Access denied');
+
+    throw new BadRequestException('name is required');
+  }
+
+  @Post('upload')
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        diskId: { type: 'string' },
+        path: { type: 'string', nullable: true },
+        files: {
+          type: 'array',
+          items: { type: 'string', format: 'binary' }
+        }
+      },
+      required: ['diskId', 'files']
     }
-    const { fullPath, mimeType, filename } = await this.storageService.openFile(user.userId, volumeId, path);
-    await fs.access(fullPath);
-    const disposition = download ? 'attachment' : 'inline';
-    res.setHeader('Content-Type', mimeType);
-    res.setHeader('Content-Disposition', `${disposition}; filename="${filename.replace(/"/g, '')}"`);
-    return new StreamableFile(createReadStream(fullPath));
+  })
+  @UseFilters(MulterExceptionFilter)
+  @UseInterceptors(
+    AnyFilesInterceptor({
+      storage: memoryStorage(),
+      limits: {
+        fileSize: appConfig.filesMaxUploadBytes,
+        files: 100
+      }
+    })
+  )
+  async upload(
+    @CurrentUser() user: { userId: string; role: string },
+    @UploadedFiles() files: Express.Multer.File[],
+    @Body() body: StorageUploadDto
+  ) {
+    const volumeId = this.resolveVolumeId(body?.diskId, body?.volumeId);
+    await this.assertAccess(user, volumeId, 'write');
+
+    if (!files?.length) {
+      throw new BadRequestException('files are required');
+    }
+
+    const uploaded = await this.storageService.uploadFiles(user.userId, volumeId, body.path || '', files);
+    return { ok: true, uploaded };
+  }
+
+  @Delete('item')
+  async deleteItem(
+    @CurrentUser() user: { userId: string; role: string },
+    @Body() body: StorageDeleteDto
+  ) {
+    const volumeId = this.resolveVolumeId(body?.diskId, body?.volumeId);
+    await this.assertAccess(user, volumeId, 'write');
+
+    if (!body?.path) {
+      throw new BadRequestException('path is required');
+    }
+
+    return this.storageService.deleteItem(user.userId, volumeId, body.path);
+  }
+
+  @Patch('move')
+  async moveItem(
+    @CurrentUser() user: { userId: string; role: string },
+    @Body() body: StorageMoveDto
+  ) {
+    return this.executeMove(user, body);
+  }
+
+  @Put('move')
+  async putMoveItem(
+    @CurrentUser() user: { userId: string; role: string },
+    @Body() body: StorageMoveDto
+  ) {
+    return this.executeMove(user, body);
+  }
+
+  @Patch('rename')
+  async renameItem(
+    @CurrentUser() user: { userId: string; role: string },
+    @Body() body: StorageMoveDto
+  ) {
+    return this.executeMove(user, body);
+  }
+
+  private async executeMove(
+    user: { userId: string; role: string },
+    body: StorageMoveDto
+  ) {
+    const volumeId = this.resolveVolumeId(body?.diskId, body?.volumeId);
+    await this.assertAccess(user, volumeId, 'write');
+
+    if (!body?.from || !body?.to) {
+      throw new BadRequestException('from and to are required');
+    }
+
+    return this.storageService.moveItem(user.userId, volumeId, body.from, body.to);
   }
 
   @Post('ensure-target')
@@ -122,25 +324,38 @@ export class StorageController {
     @CurrentUser() user: { userId: string; role: string },
     @Body() body: StorageEnsureTargetDto
   ) {
-    if (!body?.volumeId || !body?.path || !body?.type) {
-      throw new BadRequestException('volumeId, path, and type are required');
+    const volumeId = this.resolveVolumeId(body?.diskId, body?.volumeId);
+
+    if (!body?.path || !body?.type) {
+      throw new BadRequestException('path and type are required');
     }
     if (body.type !== 'file' && body.type !== 'folder') {
       throw new BadRequestException('type must be file or folder');
     }
-    const volume = getStorageVolumeById(body.volumeId);
-    if (!volume) {
-      throw new BadRequestException('Invalid volume');
+
+    await this.assertAccess(user, volumeId, 'read');
+    return this.storageService.ensureTarget(user.userId, volumeId, body.path, body.type);
+  }
+
+  private async streamFile(
+    user: { userId: string; role: string },
+    volumeId: string,
+    path: string,
+    forceDownload: boolean,
+    res: Response
+  ) {
+    if (!path) {
+      throw new BadRequestException('path is required');
     }
-    const allowed = await this.aclRules.canAccess(
-      { userId: user.userId, role: user.role },
-      volume.storageType,
-      volume.storageType === 'local' ? null : volume.id,
-      'read'
-    );
-    if (!allowed) {
-      throw new ForbiddenException('Access denied');
-    }
-    return this.storageService.ensureTarget(user.userId, body.volumeId, body.path, body.type);
+
+    await this.assertAccess(user, volumeId, 'read');
+    const file = await this.storageService.openFile(user.userId, volumeId, path);
+    await fs.access(file.fullPath);
+
+    const disposition = forceDownload ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Disposition', `${disposition}; filename="${file.filename.replace(/"/g, '')}"`);
+
+    return new StreamableFile(createReadStream(file.fullPath));
   }
 }

@@ -1,8 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Dirent, promises as fs } from 'fs';
-import { basename, extname, resolve, sep } from 'path';
+import { basename, dirname, extname, resolve, sep } from 'path';
 import { FileItem, FileDocument } from '../drive/schemas/file.schema';
 import { Photo, PhotoDocument } from '../photos/schemas/photo.schema';
 import { getDefaultStorageVolume, getStorageVolumeById } from '../common/storage-volumes';
@@ -24,6 +24,12 @@ export type StorageTargetResponse = {
   targetName: string;
 };
 
+export type StorageUploadResult = {
+  name: string;
+  path: string;
+  size: number;
+};
+
 @Injectable()
 export class StorageService {
   constructor(
@@ -33,7 +39,10 @@ export class StorageService {
 
   private normalizeRelativePath(value?: string | null): string {
     const raw = String(value ?? '').trim();
-    if (!raw || raw === '/') return '';
+    if (!raw) return '';
+    if (raw.startsWith('/') || raw.startsWith('\\') || /^[a-zA-Z]:[\\/]/.test(raw)) {
+      throw new BadRequestException('Invalid path');
+    }
     const cleaned = raw.replace(/\\/g, '/').replace(/^\/+/, '');
     const parts = cleaned.split('/').filter((part) => part && part !== '.');
     if (parts.some((part) => part === '..')) {
@@ -62,7 +71,12 @@ export class StorageService {
     try {
       entries = await fs.readdir(fullPath, { withFileTypes: true });
     } catch {
+      if (!normalized) {
+        await fs.mkdir(fullPath, { recursive: true });
+        entries = await fs.readdir(fullPath, { withFileTypes: true });
+      } else {
       throw new NotFoundException('Folder not found');
+      }
     }
 
     const items: StorageEntryDto[] = [];
@@ -138,6 +152,173 @@ export class StorageService {
       if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
+  }
+
+  async createFolder(ownerId: string, volumeId: string, parentPath: string, name: string): Promise<{ ok: true; path: string }> {
+    void ownerId;
+    const safeName = this.sanitizeEntryName(name);
+    const parent = this.normalizeRelativePath(parentPath);
+    const target = parent ? `${parent}/${safeName}` : safeName;
+    return this.createFolderAtPath(ownerId, volumeId, target);
+  }
+
+  async createFolderAtPath(ownerId: string, volumeId: string, path: string): Promise<{ ok: true; path: string }> {
+    void ownerId;
+    const normalized = this.normalizeRelativePath(path);
+    if (!normalized) {
+      throw new BadRequestException('path is required');
+    }
+
+    const { fullPath } = this.resolveSafePath(volumeId, normalized);
+    let existingStats;
+    try {
+      existingStats = await fs.stat(fullPath);
+    } catch {
+      existingStats = null;
+    }
+
+    if (existingStats?.isFile()) {
+      throw new ConflictException('A file already exists at this path');
+    }
+
+    await fs.mkdir(fullPath, { recursive: true });
+    return { ok: true, path: normalized };
+  }
+
+  async uploadFiles(
+    ownerId: string,
+    volumeId: string,
+    path: string,
+    files: Express.Multer.File[]
+  ): Promise<StorageUploadResult[]> {
+    void ownerId;
+    if (!files?.length) {
+      throw new BadRequestException('files are required');
+    }
+
+    const destination = this.resolveSafePath(volumeId, path || '');
+    let destinationStats;
+    try {
+      destinationStats = await fs.stat(destination.fullPath);
+    } catch {
+      throw new NotFoundException('Destination folder not found');
+    }
+    if (!destinationStats.isDirectory()) {
+      throw new BadRequestException('Destination path must be a folder');
+    }
+
+    const uploaded: StorageUploadResult[] = [];
+    for (const file of files) {
+      if (!file || !file.buffer) continue;
+
+      const relativeInputPath = this.normalizeIncomingUploadPath(file.originalname || file.fieldname || 'file');
+      const relativeDir = dirname(relativeInputPath) === '.' ? '' : dirname(relativeInputPath);
+      const safeBaseName = this.sanitizeEntryName(basename(relativeInputPath));
+      const targetDirPath = destination.normalized
+        ? `${destination.normalized}${relativeDir ? `/${relativeDir}` : ''}`
+        : relativeDir;
+      const targetDir = this.resolveSafePath(volumeId, targetDirPath);
+
+      await fs.mkdir(targetDir.fullPath, { recursive: true });
+      const targetPath = await this.resolveUniqueTargetPath(targetDir.fullPath, safeBaseName);
+      await fs.writeFile(targetPath, file.buffer);
+
+      const relativeSavedPath = targetDir.normalized
+        ? `${targetDir.normalized}/${basename(targetPath)}`
+        : basename(targetPath);
+      uploaded.push({
+        name: basename(targetPath),
+        path: relativeSavedPath,
+        size: file.size ?? file.buffer.length
+      });
+    }
+
+    return uploaded;
+  }
+
+  async deleteItem(ownerId: string, volumeId: string, path: string): Promise<{ ok: true; path: string }> {
+    void ownerId;
+    const normalized = this.normalizeRelativePath(path);
+    if (!normalized) {
+      throw new BadRequestException('path is required');
+    }
+
+    const { fullPath } = this.resolveSafePath(volumeId, normalized);
+    let stats;
+    try {
+      stats = await fs.lstat(fullPath);
+    } catch {
+      throw new NotFoundException('Path not found');
+    }
+
+    if (stats.isSymbolicLink()) {
+      throw new BadRequestException('Symbolic links are not allowed');
+    }
+
+    if (stats.isDirectory()) {
+      await fs.rm(fullPath, { recursive: true, force: false });
+    } else {
+      await fs.unlink(fullPath);
+    }
+
+    return { ok: true, path: normalized };
+  }
+
+  async moveItem(ownerId: string, volumeId: string, fromPath: string, toPath: string): Promise<{ ok: true; path: string }> {
+    void ownerId;
+    const normalizedFrom = this.normalizeRelativePath(fromPath);
+    const normalizedTo = this.normalizeRelativePath(toPath);
+
+    if (!normalizedFrom || !normalizedTo) {
+      throw new BadRequestException('from and to are required');
+    }
+    if (normalizedFrom === normalizedTo) {
+      return { ok: true, path: normalizedTo };
+    }
+    if (normalizedTo.startsWith(`${normalizedFrom}/`)) {
+      throw new BadRequestException('Cannot move a folder inside itself');
+    }
+
+    const from = this.resolveSafePath(volumeId, normalizedFrom).fullPath;
+    const to = this.resolveSafePath(volumeId, normalizedTo).fullPath;
+
+    let fromStats;
+    try {
+      fromStats = await fs.lstat(from);
+    } catch {
+      throw new NotFoundException('Source path not found');
+    }
+
+    if (fromStats.isSymbolicLink()) {
+      throw new BadRequestException('Symbolic links are not allowed');
+    }
+
+    try {
+      await fs.lstat(to);
+      throw new ConflictException('Destination already exists');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+
+    await fs.mkdir(dirname(to), { recursive: true });
+
+    try {
+      await fs.rename(from, to);
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException;
+      if (err.code !== 'EXDEV') throw err;
+
+      await fs.cp(from, to, { recursive: true, force: false });
+      if (fromStats.isDirectory()) {
+        await fs.rm(from, { recursive: true, force: false });
+      } else {
+        await fs.unlink(from);
+      }
+    }
+
+    return { ok: true, path: normalizedTo };
   }
 
   async ensureTarget(ownerId: string, volumeId: string, path: string, type: 'file' | 'folder'): Promise<StorageTargetResponse> {
@@ -255,5 +436,46 @@ export class StorageService {
     if (ext === '.mov') return 'video/quicktime';
     if (ext === '.mp3') return 'audio/mpeg';
     return 'application/octet-stream';
+  }
+
+  private sanitizeEntryName(value: string): string {
+    const base = basename(String(value || '').trim());
+    const sanitized = base
+      .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_')
+      .trim();
+    if (!sanitized || sanitized === '.' || sanitized === '..') {
+      throw new BadRequestException('Invalid name');
+    }
+    return sanitized;
+  }
+
+  private normalizeIncomingUploadPath(value: string): string {
+    const raw = String(value || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    const parts = raw.split('/').filter((part) => part && part !== '.');
+    if (!parts.length) return 'file';
+    if (parts.some((part) => part === '..')) {
+      throw new BadRequestException('Invalid upload path');
+    }
+    return parts.join('/');
+  }
+
+  private async resolveUniqueTargetPath(directory: string, filename: string): Promise<string> {
+    const ext = extname(filename);
+    const name = ext ? filename.slice(0, -ext.length) : filename;
+    let attempt = 0;
+
+    while (attempt < 1000) {
+      const suffix = attempt === 0 ? '' : ` (${attempt})`;
+      const candidateName = `${name}${suffix}${ext}`;
+      const candidate = resolve(directory, candidateName);
+      try {
+        await fs.access(candidate);
+        attempt += 1;
+      } catch {
+        return candidate;
+      }
+    }
+
+    throw new ConflictException('Unable to allocate filename');
   }
 }
