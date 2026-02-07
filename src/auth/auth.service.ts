@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, OnModuleInit, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -34,6 +34,8 @@ export type RegisterPayload = {
 
 @Injectable()
 export class AuthService implements OnModuleInit {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
@@ -89,14 +91,17 @@ export class AuthService implements OnModuleInit {
     const { email, password } = body;
     const user = await this.usersService.findByEmail(email);
     if (!user) {
+      this.logger.warn(`Login failed: unknown email (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
       throw new UnauthorizedException('Invalid credentials');
     }
     if (user.isActive === false) {
+      this.logger.warn(`Login blocked: disabled account (${this.safeEmail(email)})`);
       throw new UnauthorizedException('Account disabled');
     }
 
     const match = await bcrypt.compare(password, user.passwordHash);
     if (!match) {
+      this.logger.warn(`Login failed: invalid password (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
       throw new UnauthorizedException('Invalid credentials');
     }
 
@@ -110,11 +115,14 @@ export class AuthService implements OnModuleInit {
       .exec();
 
     if (storedTokens.length === 0) {
+      this.logger.warn(`Refresh failed: no active token for user=${userId} ip=${this.safeIp(meta?.ip)}`);
       throw new UnauthorizedException('Refresh token not found');
     }
 
     const matched = await this.findMatchingRefreshToken(storedTokens, refreshToken);
     if (!matched) {
+      await this.revokeAllSessions(userId);
+      this.logger.warn(`Refresh token reuse detected for user=${userId} ip=${this.safeIp(meta?.ip)}; sessions revoked`);
       throw new UnauthorizedException('Invalid refresh token');
     }
 
@@ -132,9 +140,33 @@ export class AuthService implements OnModuleInit {
 
     const user = await this.usersService.findById(userId);
     if (user.isActive === false) {
+      this.logger.warn(`Refresh blocked: disabled account user=${userId}`);
       throw new UnauthorizedException('Account disabled');
     }
     return this.buildAuthResponse(user, meta);
+  }
+
+  async logout(userId: string, refreshToken?: string): Promise<{ ok: true }> {
+    if (!refreshToken) {
+      await this.revokeAllSessions(userId);
+      return { ok: true };
+    }
+
+    const active = await this.refreshModel
+      .find({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } })
+      .exec();
+    const matched = await this.findMatchingRefreshToken(active, refreshToken);
+    if (matched) {
+      matched.revokedAt = new Date();
+      await matched.save();
+      await this.sessionModel
+        .updateMany(
+          { userId: new Types.ObjectId(userId), refreshTokenHash: matched.tokenHash, revokedAt: { $exists: false } },
+          { revokedAt: new Date() }
+        )
+        .exec();
+    }
+    return { ok: true };
   }
 
   async getMe(userId: string): Promise<MeDto> {
@@ -147,7 +179,9 @@ export class AuthService implements OnModuleInit {
     const accessToken = this.jwtService.sign(payload);
     const refreshToken = this.jwtService.sign(payload, {
       secret: appConfig.refreshSecret,
-      expiresIn: appConfig.refreshExpiresIn
+      expiresIn: appConfig.refreshExpiresIn,
+      issuer: appConfig.refreshIssuer,
+      audience: appConfig.refreshAudience
     });
 
     const refreshHash = await bcrypt.hash(refreshToken, 10);
@@ -188,6 +222,30 @@ export class AuthService implements OnModuleInit {
       if (matches) return token;
     }
     return null;
+  }
+
+  private async revokeAllSessions(userId: string): Promise<void> {
+    const now = new Date();
+    await this.refreshModel
+      .updateMany({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } }, { revokedAt: now })
+      .exec();
+    await this.sessionModel
+      .updateMany({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } }, { revokedAt: now })
+      .exec();
+  }
+
+  private safeEmail(email?: string): string {
+    const value = (email || '').trim().toLowerCase();
+    if (!value) return 'unknown';
+    const [local, domain] = value.split('@');
+    if (!domain) return 'unknown';
+    const masked = local.length <= 2 ? `${local[0] || '*'}*` : `${local.slice(0, 2)}***`;
+    return `${masked}@${domain}`;
+  }
+
+  private safeIp(ip?: string): string {
+    if (!ip) return 'unknown';
+    return ip.replace(/[^0-9a-fA-F:.,]/g, '').slice(0, 64) || 'unknown';
   }
 
   async requestPasswordReset(email: string, mode: 'email' | 'code' | 'both') {

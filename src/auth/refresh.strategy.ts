@@ -10,7 +10,12 @@ export class RefreshStrategy extends PassportStrategy(Strategy, 'jwt-refresh') {
     super({
       jwtFromRequest: ExtractJwt.fromBodyField('refreshToken'),
       ignoreExpiration: false,
-      secretOrKey: appConfig.refreshSecret
+      secretOrKey: appConfig.refreshSecret,
+      issuer: appConfig.refreshIssuer,
+      audience: appConfig.refreshAudience,
+      jsonWebTokenOptions: {
+        clockTolerance: appConfig.jwtClockToleranceSec
+      }
     });
   }
 

@@ -17,7 +17,11 @@ import { UserSession, UserSessionSchema } from './schemas/user-session.schema';
     PassportModule,
     JwtModule.register({
       secret: appConfig.jwtSecret,
-      signOptions: { expiresIn: appConfig.jwtExpiresIn }
+      signOptions: {
+        expiresIn: appConfig.jwtExpiresIn,
+        issuer: appConfig.jwtIssuer,
+        audience: appConfig.jwtAudience
+      }
     }),
     MongooseModule.forFeature([
       { name: RefreshToken.name, schema: RefreshTokenSchema },

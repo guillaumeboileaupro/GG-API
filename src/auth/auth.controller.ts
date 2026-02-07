@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AuthSessionDto, MeDto } from 'personal-cloud-shared';
 import { Request } from 'express';
 import { CurrentUser } from '../common/current-user.decorator';
+import { appConfig } from '../common/config';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { JwtService } from '@nestjs/jwt';
@@ -32,11 +33,31 @@ export class AuthController {
     if (!body.refreshToken) {
       throw new UnauthorizedException('Missing refresh token');
     }
-    const decoded = this.jwtService.decode(body.refreshToken) as JwtPayload | null;
+    let decoded: JwtPayload | null = null;
+    try {
+      decoded = this.jwtService.verify<JwtPayload>(body.refreshToken, {
+        secret: appConfig.refreshSecret,
+        issuer: appConfig.refreshIssuer,
+        audience: appConfig.refreshAudience,
+        clockTolerance: appConfig.jwtClockToleranceSec
+      });
+    } catch {
+      decoded = null;
+    }
     if (!decoded?.sub) {
       throw new UnauthorizedException('Invalid refresh token');
     }
     return this.authService.refresh(decoded.sub, body.refreshToken, { userAgent: req.headers['user-agent'], ip: req.ip });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Post('logout')
+  async logout(
+    @CurrentUser() user: { userId: string },
+    @Body() body: Partial<RefreshDto>
+  ): Promise<{ ok: true }> {
+    return this.authService.logout(user.userId, body?.refreshToken);
   }
 
   @UseGuards(JwtAuthGuard)

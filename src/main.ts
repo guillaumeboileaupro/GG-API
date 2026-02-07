@@ -1,28 +1,55 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
 import { appConfig } from './common/config';
+import {
+  csrfProtectionMiddleware,
+  rateLimitMiddleware,
+  securityHeadersMiddleware
+} from './common/security.middleware';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  const expressApp = app.getHttpAdapter().getInstance();
+  expressApp.disable('x-powered-by');
 
-  const allowedOrigins: (string | RegExp)[] = [
-    /^http:\/\/localhost(?::\d+)?$/,
-    'http://app.localhost',
-    'http://app.user.localhost',
-    'http://app.localhost:18080',
-    'http://app.localhost:18081'
-  ];
-  if (appConfig.corsOrigin) {
-    allowedOrigins.push(appConfig.corsOrigin);
+  if (appConfig.trustProxy) {
+    expressApp.set('trust proxy', 1);
+  }
+
+  app.use(json({ limit: appConfig.apiBodyLimit }));
+  app.use(urlencoded({ extended: true, limit: appConfig.apiBodyLimit }));
+  app.use(securityHeadersMiddleware);
+  app.use(rateLimitMiddleware);
+  app.use(csrfProtectionMiddleware);
+
+  const allowedOrigins = new Set<string>(
+    (appConfig.corsAllowedOrigins.length
+      ? appConfig.corsAllowedOrigins
+      : [appConfig.frontendBaseUrl, appConfig.appPublicUrl, appConfig.corsOrigin]
+    )
+      .map((origin) => origin.trim())
+      .filter(Boolean)
+  );
+
+  if (!appConfig.isProd) {
+    [
+      'http://localhost:4200',
+      'http://127.0.0.1:4200',
+      'http://app.localhost',
+      'http://app.user.localhost',
+      'http://app.localhost:18080',
+      'http://app.localhost:18081'
+    ].forEach((origin) => allowedOrigins.add(origin));
   }
 
   app.enableCors({
     origin: (origin, callback) => {
       // Allow non-browser requests
       if (!origin) return callback(null, true);
-      if (allowedOrigins.some((o) => (o instanceof RegExp ? o.test(origin) : o === origin))) {
+      if (allowedOrigins.has(origin)) {
         return callback(null, true);
       }
       return callback(new Error('Not allowed by CORS'));
@@ -38,14 +65,16 @@ async function bootstrap() {
     })
   );
 
-  const config = new DocumentBuilder()
-    .setTitle('Personal Cloud API')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .build();
+  if (!appConfig.isProd || appConfig.enableSwaggerInProd) {
+    const config = new DocumentBuilder()
+      .setTitle('Personal Cloud API')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .build();
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('docs', app, document);
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('docs', app, document);
+  }
 
   await app.listen(appConfig.port, '0.0.0.0');
 }

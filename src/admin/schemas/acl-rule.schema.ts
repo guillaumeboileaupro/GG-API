@@ -8,7 +8,7 @@ export class AclRule {
   @Prop({ required: true, enum: ['nas', 'ftp', 'local', 'module'] })
   targetType!: 'nas' | 'ftp' | 'local' | 'module';
 
-  @Prop()
+  @Prop({ type: String, default: null })
   targetId?: string | null;
 
   @Prop({ required: true, enum: ['group', 'user'] })
