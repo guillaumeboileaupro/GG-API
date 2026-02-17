@@ -6,6 +6,15 @@ import { appConfig } from '../common/config';
 import { PublicContactSubmitDto } from './dto/public-contact-submit.dto';
 import { PublicContactMessage, PublicContactMessageDocument } from './schemas/public-contact-message.schema';
 
+type PublicCvContactConfig = {
+  email?: string;
+  linkedinUrl?: string;
+  researchGateUrl?: string;
+  orcidId?: string;
+  orcidUrl?: string;
+  githubUrl?: string;
+};
+
 @Injectable()
 export class PublicContactService {
   private readonly requestByIp = new Map<string, number[]>();
@@ -16,13 +25,37 @@ export class PublicContactService {
   ) {}
 
   getPublicInfo() {
+    const email = this.normalizeEmail(appConfig.contactPublicEmail);
+    const linkedinUrl = this.normalizeUrl(appConfig.contactPublicLinkedin) || this.normalizeUrl(appConfig.cvLinkedinUrl);
+    const researchGateUrl = this.normalizeUrl(appConfig.cvResearchGateUrl);
+    const orcidId = this.normalizeOrcidId(appConfig.cvOrcidId);
+    const orcidUrl = orcidId ? `https://orcid.org/${orcidId}` : '';
+    const githubUrl = this.resolveGithubUrl(
+      appConfig.contactPublicGithub,
+      appConfig.cvGithubUrl,
+      appConfig.cvGithubUsername
+    );
+
+    const cv: PublicCvContactConfig = {
+      email: email || undefined,
+      linkedinUrl: linkedinUrl || undefined,
+      researchGateUrl: researchGateUrl || undefined,
+      orcidId: orcidId || undefined,
+      orcidUrl: orcidUrl || undefined,
+      githubUrl: githubUrl || undefined
+    };
+
     return {
-      email: appConfig.contactPublicEmail || appConfig.contactTo || appConfig.smtpFrom || '',
+      email,
       phone: appConfig.contactPublicPhone || '',
       location: appConfig.contactPublicLocation || '',
       availability: appConfig.contactPublicAvailability || '',
-      github: appConfig.contactPublicGithub || '',
-      linkedin: appConfig.contactPublicLinkedin || ''
+      github: githubUrl,
+      linkedin: linkedinUrl,
+      researchGate: researchGateUrl,
+      orcidId,
+      orcidUrl,
+      cv
     };
   }
 
@@ -132,5 +165,42 @@ export class PublicContactService {
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  private normalizeEmail(value: string) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return '';
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : '';
+  }
+
+  private normalizeUrl(value: string) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(trimmed)) return `https://${trimmed}`;
+    return '';
+  }
+
+  private normalizeOrcidId(value: string) {
+    const trimmed = String(value || '').trim();
+    if (!trimmed) return '';
+    const match = trimmed.match(/(\d{4}-\d{4}-\d{4}-[\dX]{3,4})/i);
+    return match?.[1]?.toUpperCase() || '';
+  }
+
+  private resolveGithubUrl(...values: string[]) {
+    for (const value of values) {
+      const trimmed = String(value || '').trim();
+      if (!trimmed) continue;
+
+      const fromUrl = this.normalizeUrl(trimmed);
+      if (fromUrl) return fromUrl;
+
+      const username = trimmed.replace(/^@/, '');
+      if (/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(username)) {
+        return `https://github.com/${username}`;
+      }
+    }
+    return '';
   }
 }

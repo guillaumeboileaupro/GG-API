@@ -27,9 +27,10 @@ import { CurrentUser } from '../common/current-user.decorator';
 import { resolveStorageDir } from '../common/storage-path';
 import { resolveStorageVolume } from '../common/storage-volumes';
 import { CreatePhotoDto } from './dto/create-photo.dto';
+import { AnalyzePhotoAiDto, PhotoAiSearchQueryDto } from './dto/photo-ai.dto';
 import { PhotoTimelineQueryDto } from './dto/photo-timeline.dto';
 import { UpdatePhotoDto } from './dto/update-photo.dto';
-import { PhotosService } from './photos.service';
+import { PhotoAiAnalyzeResponse, PhotoAiSearchResponse, PhotosService } from './photos.service';
 
 type VolumeRequest = {
   body?: { volumeId?: string };
@@ -127,6 +128,23 @@ export class PhotosController {
     @Body() body?: { volumeId?: string }
   ): Promise<PhotoScanResultDto> {
     return this.photosService.scanDisks(user.userId, body?.volumeId);
+  }
+
+  @Post(':id/ai/analyze')
+  async analyzePhotoAi(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Body() body: AnalyzePhotoAiDto
+  ): Promise<PhotoAiAnalyzeResponse> {
+    return this.photosService.analyzePhotoAi(user.userId, id, body?.keywords ?? []);
+  }
+
+  @Get('ai/search')
+  async searchByAiKeywords(
+    @CurrentUser() user: { userId: string },
+    @Query() query: PhotoAiSearchQueryDto
+  ): Promise<PhotoAiSearchResponse> {
+    return this.photosService.searchByAiKeywords(user.userId, query.keywords, query.limit);
   }
 
   @Get(':id')

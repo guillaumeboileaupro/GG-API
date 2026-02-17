@@ -71,6 +71,22 @@ curl -X POST http://localhost:3000/photos \
   -d '{"fileId":"<fileId>","takenAt":"2024-01-01T12:00:00Z"}'
 ```
 
+### Analyze photo with AI keywords
+
+```bash
+curl -X POST http://localhost:3000/photos/<photoId>/ai/analyze \
+  -H 'Authorization: Bearer <accessToken>' \
+  -H 'Content-Type: application/json' \
+  -d '{"keywords":["plage","soleil"]}'
+```
+
+### Search photos by AI keywords
+
+```bash
+curl -X GET 'http://localhost:3000/photos/ai/search?keywords=plage,soleil&limit=40' \
+  -H 'Authorization: Bearer <accessToken>'
+```
+
 ## Gmail (OAuth + API)
 
 ### Configuration Google Cloud

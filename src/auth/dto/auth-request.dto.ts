@@ -34,8 +34,9 @@ export class LoginDto implements LoginRequestDto {
 }
 
 export class RefreshDto implements RefreshRequestDto {
+  @IsOptional()
   @IsString()
-  refreshToken!: string;
+  refreshToken?: string;
 }
 
 export class ForgotPasswordRequestDto {

@@ -1,11 +1,14 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import cookieParser = require('cookie-parser');
+import { promises as fs } from 'fs';
 import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
 import { appConfig } from './common/config';
 import {
   csrfProtectionMiddleware,
+  requestIdMiddleware,
   rateLimitMiddleware,
   securityHeadersMiddleware
 } from './common/security.middleware';
@@ -15,12 +18,16 @@ async function bootstrap() {
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.disable('x-powered-by');
 
+  await fs.mkdir(appConfig.uploadTmpDir, { recursive: true });
+
   if (appConfig.trustProxy) {
     expressApp.set('trust proxy', 1);
   }
 
   app.use(json({ limit: appConfig.apiBodyLimit }));
   app.use(urlencoded({ extended: true, limit: appConfig.apiBodyLimit }));
+  app.use(cookieParser());
+  app.use(requestIdMiddleware);
   app.use(securityHeadersMiddleware);
   app.use(rateLimitMiddleware);
   app.use(csrfProtectionMiddleware);

@@ -16,7 +16,12 @@ const worker = new Worker(
     await sharp(filePath).resize({ width: 512 }).jpeg({ quality: 80 }).toFile(thumbnailPath);
   },
   {
-    connection: { host: appConfig.redisHost, port: appConfig.redisPort, lazyConnect: true }
+    connection: {
+      host: appConfig.redisHost,
+      port: appConfig.redisPort,
+      password: appConfig.redisPassword || undefined,
+      lazyConnect: true
+    }
   }
 );
 

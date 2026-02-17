@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { AdminOnlyGuard } from '../common/admin.guard';
 import { UsersModule } from '../users/users.module';
 import { CvController } from './cv.controller';
 import { CvPublicController } from './cv-public.controller';
@@ -22,7 +23,7 @@ import { CvSkill, CvSkillSchema } from './schemas/cv-skill.schema';
     ])
   ],
   controllers: [CvController, CvPublicController],
-  providers: [CvService],
+  providers: [CvService, AdminOnlyGuard],
   exports: [CvService]
 })
 export class CvModule {}

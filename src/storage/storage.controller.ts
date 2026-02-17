@@ -18,12 +18,12 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { AnyFilesInterceptor } from '@nestjs/platform-express';
-import { memoryStorage } from 'multer';
 import { Response } from 'express';
 import { createReadStream, promises as fs } from 'fs';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { appConfig } from '../common/config';
+import { cleanupUploadedTempFiles } from '../common/upload-temp';
 import { getStorageUsage } from '../common/storage-usage';
 import { getStorageVolumeById, getStorageVolumes } from '../common/storage-volumes';
 import { AclRulesService } from '../admin/acl-rules.service';
@@ -243,7 +243,7 @@ export class StorageController {
   @UseFilters(MulterExceptionFilter)
   @UseInterceptors(
     AnyFilesInterceptor({
-      storage: memoryStorage(),
+      dest: appConfig.uploadTmpDir,
       limits: {
         fileSize: appConfig.filesMaxUploadBytes,
         files: 100
@@ -261,9 +261,12 @@ export class StorageController {
     if (!files?.length) {
       throw new BadRequestException('files are required');
     }
-
-    const uploaded = await this.storageService.uploadFiles(user.userId, volumeId, body.path || '', files);
-    return { ok: true, uploaded };
+    try {
+      const uploaded = await this.storageService.uploadFiles(user.userId, volumeId, body.path || '', files);
+      return { ok: true, uploaded };
+    } finally {
+      await cleanupUploadedTempFiles(files);
+    }
   }
 
   @Delete('item')
@@ -353,9 +356,20 @@ export class StorageController {
     await fs.access(file.fullPath);
 
     const disposition = forceDownload ? 'attachment' : 'inline';
+    const safeFilename = sanitizeContentDispositionFilename(file.filename);
+    const encodedFilename = encodeURIComponent(file.filename || 'download');
     res.setHeader('Content-Type', file.mimeType);
-    res.setHeader('Content-Disposition', `${disposition}; filename="${file.filename.replace(/"/g, '')}"`);
+    res.setHeader(
+      'Content-Disposition',
+      `${disposition}; filename="${safeFilename}"; filename*=UTF-8''${encodedFilename}`
+    );
 
     return new StreamableFile(createReadStream(file.fullPath));
   }
 }
+
+const sanitizeContentDispositionFilename = (name: string): string =>
+  (name || 'download')
+    .replace(/[\r\n"]/g, '_')
+    .replace(/[\u0000-\u001f\u007f]/g, '_')
+    .trim() || 'download';

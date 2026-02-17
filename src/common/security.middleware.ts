@@ -1,7 +1,9 @@
 import { Logger } from '@nestjs/common';
 import { NextFunction, Request, Response } from 'express';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
+import Redis from 'ioredis';
 import { appConfig } from './config';
+import { RateLimiterMemory, RateLimiterRedis, RateLimiterRes } from './rate-limiter-compat';
 
 type RateBucket = 'default' | 'auth' | 'oauth' | 'contact';
 
@@ -10,14 +12,10 @@ type RateLimitRule = {
   max: number;
 };
 
-type RateLimitEntry = {
-  count: number;
-  resetAt: number;
-};
-
 const logger = new Logger('SecurityMiddleware');
-const rateStore = new Map<string, RateLimitEntry>();
-let rateTick = 0;
+
+const REQUEST_ID_HEADER = 'x-request-id';
+const requestIdPattern = /^[A-Za-z0-9._:-]{8,128}$/;
 
 const rateRules: Record<RateBucket, RateLimitRule> = {
   default: { windowMs: appConfig.rateLimitWindowMs, max: appConfig.rateLimitMax },
@@ -26,12 +24,23 @@ const rateRules: Record<RateBucket, RateLimitRule> = {
   contact: { windowMs: appConfig.rateLimitContactWindowMs, max: appConfig.rateLimitContactMax }
 };
 
+const memoryLimiters: Record<RateBucket, RateLimiterMemory> = {
+  default: createMemoryLimiter('default'),
+  auth: createMemoryLimiter('auth'),
+  oauth: createMemoryLimiter('oauth'),
+  contact: createMemoryLimiter('contact')
+};
+
+let redisClient: Redis | null = null;
+let redisLimiters: Record<RateBucket, RateLimiterRedis> | null = null;
+let redisDisabledUntil = 0;
+let redisWarned = false;
+
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 const csrfExemptPath = [
   /^\/auth\/login$/,
   /^\/auth\/register$/,
-  /^\/auth\/refresh$/,
   /^\/auth\/forgot\/request$/,
   /^\/auth\/forgot\/confirm$/,
   /^\/auth\/google\/callback$/,
@@ -76,6 +85,15 @@ export const securityHeadersMiddleware = (_req: Request, res: Response, next: Ne
   next();
 };
 
+export const requestIdMiddleware = (req: Request, res: Response, next: NextFunction): void => {
+  const incomingHeader = req.headers[REQUEST_ID_HEADER];
+  const incoming = typeof incomingHeader === 'string' ? incomingHeader.trim() : '';
+  const requestId = requestIdPattern.test(incoming) ? incoming : randomUUID();
+  (req as Request & { requestId?: string }).requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+  next();
+};
+
 export const csrfProtectionMiddleware = (req: Request, res: Response, next: NextFunction): void => {
   if (!appConfig.enableCsrfProtection) {
     return next();
@@ -106,17 +124,12 @@ export const csrfProtectionMiddleware = (req: Request, res: Response, next: Next
     return next();
   }
 
-  const hasAuthHeader = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
-  const hasAccessCookie = Boolean(cookies.pc_at);
-  if (!hasAuthHeader && !hasAccessCookie) {
-    return next();
-  }
-
   const headerKey = appConfig.csrfHeaderName;
   const headerValue = req.headers[headerKey];
   const csrfHeader = typeof headerValue === 'string' ? headerValue : Array.isArray(headerValue) ? headerValue[0] : '';
   if (!csrfHeader || csrfHeader !== csrfCookie) {
-    res.status(403).json({ error: 'csrf_invalid' });
+    logger.warn(`CSRF validation failed path=${path || '/'} method=${method} requestId=${getRequestId(req)}`);
+    res.status(403).json({ message: 'CSRF token invalid' });
     return;
   }
 
@@ -124,39 +137,21 @@ export const csrfProtectionMiddleware = (req: Request, res: Response, next: Next
 };
 
 export const rateLimitMiddleware = (req: Request, res: Response, next: NextFunction): void => {
-  const now = Date.now();
-  rateTick += 1;
-  if (rateTick % 512 === 0) {
-    cleanupExpiredRateEntries(now);
-  }
-
   const bucket = resolveRateBucket(req.path || '');
-  const rule = rateRules[bucket];
   const key = `${bucket}:${extractClientKey(req)}`;
-
-  const current = rateStore.get(key);
-  if (!current || current.resetAt <= now) {
-    rateStore.set(key, { count: 1, resetAt: now + rule.windowMs });
-    return next();
-  }
-
-  current.count += 1;
-  if (current.count <= rule.max) {
-    return next();
-  }
-
-  const retryAfter = Math.ceil((current.resetAt - now) / 1000);
-  res.setHeader('Retry-After', String(Math.max(1, retryAfter)));
-  logger.warn(`Rate limit hit bucket=${bucket} key=${key}`);
-  res.status(429).json({ error: 'rate_limited', retryAfterSec: Math.max(1, retryAfter) });
-};
-
-const cleanupExpiredRateEntries = (now: number): void => {
-  for (const [key, entry] of rateStore.entries()) {
-    if (entry.resetAt <= now) {
-      rateStore.delete(key);
-    }
-  }
+  void consumeRateLimit(bucket, key)
+    .then(() => next())
+    .catch((error) => {
+      const rateError = toRateLimiterRes(error);
+      if (!rateError) {
+        logger.warn(`Rate limiter fallback due to error requestId=${getRequestId(req)}`);
+        return next();
+      }
+      const retryAfter = Math.max(1, Math.ceil(rateError.msBeforeNext / 1000));
+      res.setHeader('Retry-After', String(retryAfter));
+      logger.warn(`Rate limit hit bucket=${bucket} requestId=${getRequestId(req)}`);
+      res.status(429).json({ error: 'rate_limited', retryAfterSec: retryAfter });
+    });
 };
 
 const resolveRateBucket = (path: string): RateBucket => {
@@ -173,6 +168,17 @@ const resolveRateBucket = (path: string): RateBucket => {
 };
 
 const parseCookies = (req: Request): Record<string, string> => {
+  const parsed = (req as Request & { cookies?: Record<string, unknown> }).cookies;
+  if (parsed && typeof parsed === 'object') {
+    const result: Record<string, string> = {};
+    for (const [name, value] of Object.entries(parsed)) {
+      if (typeof value === 'string') {
+        result[name] = value;
+      }
+    }
+    return result;
+  }
+
   const raw = req.headers.cookie;
   if (!raw) return {};
   const result: Record<string, string> = {};
@@ -209,4 +215,105 @@ const extractClientKey = (req: Request): string => {
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
   const sub = decodeJwtSub(token);
   return sub ? `${ip}:${sub}` : ip;
+};
+
+function createMemoryLimiter(bucket: RateBucket): RateLimiterMemory {
+  const rule = rateRules[bucket];
+  return new RateLimiterMemory({
+    keyPrefix: `pc:rate:${bucket}`,
+    points: rule.max,
+    duration: Math.max(1, Math.ceil(rule.windowMs / 1000))
+  });
+}
+
+const createRedisLimiters = (): Record<RateBucket, RateLimiterRedis> => {
+  if (!redisClient) {
+    redisClient = new Redis({
+      host: appConfig.redisHost,
+      port: appConfig.redisPort,
+      password: appConfig.redisPassword || undefined,
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+      enableOfflineQueue: false
+    });
+
+    redisClient.on('error', (error) => {
+      if (!redisWarned) {
+        logger.warn(`Redis unavailable for rate limit, using memory fallback: ${error.message}`);
+        redisWarned = true;
+      }
+    });
+  }
+
+  return {
+    default: createRedisLimiter('default'),
+    auth: createRedisLimiter('auth'),
+    oauth: createRedisLimiter('oauth'),
+    contact: createRedisLimiter('contact')
+  };
+};
+
+const createRedisLimiter = (bucket: RateBucket): RateLimiterRedis => {
+  const rule = rateRules[bucket];
+  return new RateLimiterRedis({
+    storeClient: redisClient as Redis,
+    keyPrefix: `pc:rate:${bucket}`,
+    points: rule.max,
+    duration: Math.max(1, Math.ceil(rule.windowMs / 1000))
+  });
+};
+
+const consumeRateLimit = async (bucket: RateBucket, key: string): Promise<RateLimiterRes> => {
+  const redisLimiter = await getRedisLimiter(bucket);
+  if (redisLimiter) {
+    try {
+      return await redisLimiter.consume(key);
+    } catch (error) {
+      const rateError = toRateLimiterRes(error);
+      if (rateError) {
+        throw rateError;
+      }
+      redisDisabledUntil = Date.now() + 60_000;
+      logger.warn(`Disabling Redis rate limiter for 60s due to error: ${getErrorMessage(error)}`);
+    }
+  }
+
+  return memoryLimiters[bucket].consume(key);
+};
+
+const getRedisLimiter = async (bucket: RateBucket): Promise<RateLimiterRedis | null> => {
+  if (Date.now() < redisDisabledUntil) {
+    return null;
+  }
+
+  try {
+    if (!redisLimiters) {
+      redisLimiters = createRedisLimiters();
+    }
+    if (redisClient?.status === 'wait') {
+      await redisClient.connect();
+    }
+    return redisLimiters[bucket];
+  } catch (error) {
+    redisDisabledUntil = Date.now() + 60_000;
+    logger.warn(`Failed to initialize Redis rate limiter, using memory fallback: ${getErrorMessage(error)}`);
+    return null;
+  }
+};
+
+const toRateLimiterRes = (value: unknown): RateLimiterRes | null => {
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Partial<RateLimiterRes>;
+  if (typeof candidate.msBeforeNext === 'number') {
+    return candidate as RateLimiterRes;
+  }
+  return null;
+};
+
+const getRequestId = (req: Request): string =>
+  (req as Request & { requestId?: string }).requestId || 'n/a';
+
+const getErrorMessage = (error: unknown): string => {
+  if (error instanceof Error) return error.message;
+  return String(error);
 };
