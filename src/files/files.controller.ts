@@ -16,11 +16,11 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { memoryStorage } from 'multer';
 import { Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { appConfig } from '../common/config';
+import { cleanupUploadedTempFile } from '../common/upload-temp';
 import { CreateFolderDto } from './dto/create-folder.dto';
 import { DeleteFileQueryDto, ListFilesQueryDto } from './dto/list-files.dto';
 import { MoveFileDto } from './dto/move-file.dto';
@@ -50,7 +50,7 @@ export class FilesController {
   @UseFilters(MulterExceptionFilter)
   @UseInterceptors(
     FileInterceptor('file', {
-      storage: memoryStorage(),
+      dest: appConfig.uploadTmpDir,
       limits: {
         fileSize: appConfig.filesMaxUploadBytes
       }
@@ -61,7 +61,11 @@ export class FilesController {
     @UploadedFile() file: Express.Multer.File,
     @Body() body: UploadFileDto
   ): Promise<any> {
-    return this.filesService.upload(user.userId, file, body.path);
+    try {
+      return await this.filesService.upload(user.userId, file, body.path);
+    } finally {
+      await cleanupUploadedTempFile(file);
+    }
   }
 
   @Get('files')

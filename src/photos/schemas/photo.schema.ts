@@ -59,6 +59,26 @@ export class Photo {
   @Prop({ default: false })
   isFavorite?: boolean;
 
+  @Prop({
+    type: [
+      {
+        label: { type: String, required: true },
+        score: { type: Number, required: true }
+      }
+    ],
+    default: []
+  })
+  aiKeywords?: Array<{ label: string; score: number }>;
+
+  @Prop({ default: '' })
+  aiCaption?: string;
+
+  @Prop({ default: '' })
+  aiSource?: string;
+
+  @Prop()
+  aiUpdatedAt?: Date;
+
   createdAt?: Date;
   updatedAt?: Date;
 }

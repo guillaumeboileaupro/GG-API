@@ -25,7 +25,12 @@ export class PublicSharesController {
     const fullPath = resolveStoragePath(file.storageKey, file.volumeId);
     await fs.access(fullPath);
     res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
+    const safeFilename = sanitizeContentDispositionFilename(filename);
+    const encodedFilename = encodeURIComponent(filename || 'download');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodedFilename}`
+    );
     return new StreamableFile(createReadStream(fullPath));
   }
 
@@ -65,3 +70,9 @@ export class PublicSharesController {
     return new StreamableFile(stream);
   }
 }
+
+const sanitizeContentDispositionFilename = (name: string): string =>
+  (name || 'download')
+    .replace(/[\r\n"]/g, '_')
+    .replace(/[\u0000-\u001f\u007f]/g, '_')
+    .trim() || 'download';

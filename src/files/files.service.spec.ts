@@ -74,6 +74,30 @@ describe('FilesService', () => {
     expect(user2List.items.map((item) => item.name)).toEqual(['two.txt']);
   });
 
+  it('supports disk-backed upload payloads from multer temp files', async () => {
+    await service.createFolder('user-1', 'docs');
+    const tempUploadPath = join(tempRoot, 'temp-upload.txt');
+    await fs.writeFile(tempUploadPath, 'from-temp-file', 'utf8');
+
+    const upload = await service.upload(
+      'user-1',
+      {
+        originalname: 'temp-upload.txt',
+        mimetype: 'text/plain',
+        size: 14,
+        path: tempUploadPath
+      } as any,
+      'docs'
+    );
+
+    expect(upload.path).toBe('docs/temp-upload.txt');
+    await expect(fs.access(tempUploadPath)).rejects.toBeDefined();
+
+    const download = await service.prepareDownload('user-1', 'docs/temp-upload.txt');
+    const content = await fs.readFile(download.fullPath, 'utf8');
+    expect(content).toBe('from-temp-file');
+  });
+
   it('rejects unsupported mime types when allow-list is configured', async () => {
     appConfig.filesAllowedMimeTypes = ['text/plain'];
     service = new FilesService();

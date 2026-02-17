@@ -1,5 +1,6 @@
 import * as dotenv from "dotenv";
 import * as path from "path";
+import { validateSecretsOrThrow } from "./config.validation";
 
 const envName = process.env.NODE_ENV === "production" ? ".env.production" : ".env.local";
 const shouldLoadEnv =
@@ -38,13 +39,14 @@ export const appConfig = {
   port: parseInt(process.env.PORT ?? "3000", 10),
   trustProxy: toBool(process.env.TRUST_PROXY, true),
   mongoUri: process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/personal_cloud",
-  jwtSecret: process.env.JWT_SECRET ?? "change_me",
+  jwtSecret: process.env.JWT_SECRET ?? "dev_only_change_me_jwt_secret",
   // Use numeric seconds to avoid jwt library treating a string as milliseconds.
   jwtExpiresIn: parseInt(process.env.JWT_EXPIRES_IN ?? "86400", 10),
-  refreshSecret: process.env.JWT_REFRESH_SECRET ?? process.env.REFRESH_SECRET ?? "change_me_too",
+  refreshSecret:
+    process.env.JWT_REFRESH_SECRET ?? process.env.REFRESH_SECRET ?? "dev_only_change_me_refresh_secret",
   // Same here: keep refresh duration in seconds.
   refreshExpiresIn: parseInt(process.env.REFRESH_EXPIRES_IN ?? "604800", 10),
-  sessionSecret: process.env.SESSION_SECRET ?? "change_me_session",
+  sessionSecret: process.env.SESSION_SECRET ?? "dev_only_change_me_session_secret",
   jwtIssuer: process.env.JWT_ISSUER ?? "gg-project-api",
   jwtAudience: process.env.JWT_AUDIENCE ?? "gg-project-web",
   refreshIssuer: process.env.JWT_REFRESH_ISSUER ?? "gg-project-api-refresh",
@@ -97,12 +99,18 @@ export const appConfig = {
   rateLimitContactMax: parseInt(process.env.RATE_LIMIT_CONTACT_MAX ?? "15", 10),
   redisHost: process.env.REDIS_HOST ?? "redis",
   redisPort: parseInt(process.env.REDIS_PORT ?? "6379", 10),
+  redisPassword: process.env.REDIS_PASSWORD ?? "",
   storageBackend: process.env.STORAGE_BACKEND ?? "localfs",
   storageBasePath: process.env.LOCALFS_BASE_PATH ?? path.resolve(process.cwd(), "data"),
   storageRoot: process.env.STORAGE_ROOT ?? '/data',
+  uploadTmpDir: process.env.UPLOAD_TMP_DIR ?? '/tmp/personal-cloud-uploads',
   filesMaxUploadBytes: parseInt(process.env.FILES_MAX_UPLOAD_BYTES ?? "104857600", 10),
   filesAllowedMimeTypes: parseScopes(process.env.FILES_ALLOWED_MIME_TYPES ?? ""),
   thumbnailsPath: process.env.THUMBNAILS_PATH ?? path.join(process.env.LOCALFS_BASE_PATH ?? path.resolve(process.cwd(), "data"), "thumbnails"),
+  photoAiServiceUrl: process.env.PHOTO_AI_SERVICE_URL ?? "",
+  photoAiTimeoutMs: parseInt(process.env.PHOTO_AI_TIMEOUT_MS ?? "5000", 10),
+  photoAiAutoAnalyzeOnSearch: toBool(process.env.PHOTO_AI_AUTO_ANALYZE_ON_SEARCH, false),
+  photoAiSearchAnalyzeLimit: parseInt(process.env.PHOTO_AI_SEARCH_ANALYZE_LIMIT ?? "8", 10),
   resetPasswordUrl: process.env.RESET_PASSWORD_URL ?? "http://localhost:4200/reset-password",
   resetPasswordExpiresMinutes: parseInt(process.env.RESET_PASSWORD_EXPIRES_MINUTES ?? "15", 10),
   resetDebugReturnCode: (process.env.RESET_DEBUG_RETURN_CODE ?? (process.env.NODE_ENV === 'production' ? 'false' : 'true')) === 'true',
@@ -136,9 +144,12 @@ export const appConfig = {
   cvAuthorFirstName: process.env.CV_AUTHOR_FIRST_NAME ?? "",
   cvAuthorLastName: process.env.CV_AUTHOR_LAST_NAME ?? "",
   cvGithubUsername: process.env.CV_GITHUB_USERNAME ?? "",
+  cvGithubUrl: process.env.CV_GITHUB_URL ?? "",
   githubApiToken: process.env.GITHUB_API_TOKEN ?? "",
   halApiBaseUrl: process.env.HAL_API_BASE_URL ?? "https://api.archives-ouvertes.fr",
   thesesApiBaseUrl: process.env.THESES_API_BASE_URL ?? "https://theses.fr/api/v1",
+  cvHalUrl: process.env.CV_HAL_URL ?? "",
+  cvThesesUrl: process.env.CV_THESES_URL ?? "",
   cvLinkedinUrl: process.env.CV_LINKEDIN_URL ?? "",
   cvResearchGateUrl: process.env.CV_RESEARCHGATE_URL ?? "",
   cvPdfPath: process.env.CV_PDF_PATH ?? "/assets/cv/Guillaume-Boileau-CV.pdf",
@@ -146,20 +157,10 @@ export const appConfig = {
 };
 
 const validateSecurityConfig = () => {
+  validateSecretsOrThrow(appConfig, process.env);
+
   if (!appConfig.isProd) {
     return;
-  }
-
-  const weakSecrets = [
-    ["JWT_SECRET", appConfig.jwtSecret],
-    ["REFRESH_SECRET", appConfig.refreshSecret],
-    ["SESSION_SECRET", appConfig.sessionSecret]
-  ].filter(([, value]) => (value || "").trim().length < 32);
-
-  if (weakSecrets.length) {
-    throw new Error(
-      `Weak secrets in production: ${weakSecrets.map(([name]) => name).join(", ")} (minimum 32 chars)`
-    );
   }
 
   if (!appConfig.frontendBaseUrl) {

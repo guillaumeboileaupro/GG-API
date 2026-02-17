@@ -57,6 +57,9 @@ export class CvProfileLinks {
   researchGateUrl?: string;
 
   @Prop({ default: '' })
+  githubUrl?: string;
+
+  @Prop({ default: '' })
   email?: string;
 }
 
@@ -116,6 +119,9 @@ export class CvProfile {
 
   @Prop({ type: CvFieldSourcesSchema, default: {} })
   fieldSources!: CvFieldSources;
+
+  @Prop({ type: Object, default: null })
+  helperProfile?: Record<string, unknown> | null;
 
   createdAt?: Date;
   updatedAt?: Date;

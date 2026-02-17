@@ -51,22 +51,37 @@ export class StorageService {
     return parts.join('/');
   }
 
-  private resolveSafePath(volumeId: string, path?: string | null) {
+  private resolveSafePath(ownerId: string, volumeId: string, path?: string | null) {
     const volume = getStorageVolumeById(volumeId);
     if (!volume) {
       throw new BadRequestException('Unknown volume');
     }
     const normalized = this.normalizeRelativePath(path);
+    const storageKey = this.toOwnerStorageKey(ownerId, normalized);
     const base = resolve(volume.mountPath);
-    const full = resolve(base, normalized);
+    const full = resolve(base, storageKey);
     if (full !== base && !full.startsWith(base + sep)) {
       throw new BadRequestException('Invalid path');
     }
-    return { volume, normalized, fullPath: full };
+    return { volume, normalized, storageKey, fullPath: full };
+  }
+
+  private sanitizeOwnerId(ownerId: string): string {
+    const normalized = String(ownerId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!normalized) {
+      throw new BadRequestException('Invalid user id');
+    }
+    return normalized;
+  }
+
+  private toOwnerStorageKey(ownerId: string, path?: string | null): string {
+    const safeOwner = this.sanitizeOwnerId(ownerId);
+    const normalized = this.normalizeRelativePath(path);
+    return normalized ? `${safeOwner}/${normalized}` : safeOwner;
   }
 
   async listEntries(ownerId: string, volumeId: string, path?: string | null): Promise<StorageEntryDto[]> {
-    const { volume, normalized, fullPath } = this.resolveSafePath(volumeId, path);
+    const { volume, normalized, fullPath } = this.resolveSafePath(ownerId, volumeId, path);
     let entries: Dirent[];
     try {
       entries = await fs.readdir(fullPath, { withFileTypes: true });
@@ -80,15 +95,18 @@ export class StorageService {
     }
 
     const items: StorageEntryDto[] = [];
+    const internalStorageByPath = new Map<string, string>();
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       if (!entry.isDirectory() && !entry.isFile()) continue;
       const entryPath = normalized ? `${normalized}/${entry.name}` : entry.name;
+      const internalStorageKey = this.toOwnerStorageKey(ownerId, entryPath);
+      internalStorageByPath.set(entryPath, internalStorageKey);
       let size: number | undefined;
       let updatedAt: string | undefined;
       if (entry.isFile()) {
         try {
-          const stats = await fs.stat(resolveStoragePath(entryPath, volume.id));
+          const stats = await fs.stat(resolveStoragePath(internalStorageKey, volume.id));
           size = stats.size;
           updatedAt = stats.mtime?.toISOString();
         } catch {
@@ -104,7 +122,7 @@ export class StorageService {
       });
     }
 
-    const storageKeys = items.map((item) => item.path);
+    const storageKeys = Array.from(internalStorageByPath.values());
     if (!storageKeys.length) return [];
 
     const defaultVolume = getDefaultStorageVolume();
@@ -141,7 +159,9 @@ export class StorageService {
     }
 
     for (const item of items) {
-      const file = fileMap.get(item.path);
+      const internalStorageKey = internalStorageByPath.get(item.path);
+      if (!internalStorageKey) continue;
+      const file = fileMap.get(internalStorageKey);
       if (!file) continue;
       item.driveFileId = file._id.toString();
       const photoId = photoMap.get(file._id.toString());
@@ -155,7 +175,6 @@ export class StorageService {
   }
 
   async createFolder(ownerId: string, volumeId: string, parentPath: string, name: string): Promise<{ ok: true; path: string }> {
-    void ownerId;
     const safeName = this.sanitizeEntryName(name);
     const parent = this.normalizeRelativePath(parentPath);
     const target = parent ? `${parent}/${safeName}` : safeName;
@@ -163,13 +182,12 @@ export class StorageService {
   }
 
   async createFolderAtPath(ownerId: string, volumeId: string, path: string): Promise<{ ok: true; path: string }> {
-    void ownerId;
     const normalized = this.normalizeRelativePath(path);
     if (!normalized) {
       throw new BadRequestException('path is required');
     }
 
-    const { fullPath } = this.resolveSafePath(volumeId, normalized);
+    const { fullPath } = this.resolveSafePath(ownerId, volumeId, normalized);
     let existingStats;
     try {
       existingStats = await fs.stat(fullPath);
@@ -191,12 +209,11 @@ export class StorageService {
     path: string,
     files: Express.Multer.File[]
   ): Promise<StorageUploadResult[]> {
-    void ownerId;
     if (!files?.length) {
       throw new BadRequestException('files are required');
     }
 
-    const destination = this.resolveSafePath(volumeId, path || '');
+    const destination = this.resolveSafePath(ownerId, volumeId, path || '');
     let destinationStats;
     try {
       destinationStats = await fs.stat(destination.fullPath);
@@ -209,7 +226,7 @@ export class StorageService {
 
     const uploaded: StorageUploadResult[] = [];
     for (const file of files) {
-      if (!file || !file.buffer) continue;
+      if (!file || (!file.buffer && !file.path)) continue;
 
       const relativeInputPath = this.normalizeIncomingUploadPath(file.originalname || file.fieldname || 'file');
       const relativeDir = dirname(relativeInputPath) === '.' ? '' : dirname(relativeInputPath);
@@ -217,11 +234,11 @@ export class StorageService {
       const targetDirPath = destination.normalized
         ? `${destination.normalized}${relativeDir ? `/${relativeDir}` : ''}`
         : relativeDir;
-      const targetDir = this.resolveSafePath(volumeId, targetDirPath);
+      const targetDir = this.resolveSafePath(ownerId, volumeId, targetDirPath);
 
       await fs.mkdir(targetDir.fullPath, { recursive: true });
       const targetPath = await this.resolveUniqueTargetPath(targetDir.fullPath, safeBaseName);
-      await fs.writeFile(targetPath, file.buffer);
+      const writtenSize = await this.persistUploadedFile(file, targetPath);
 
       const relativeSavedPath = targetDir.normalized
         ? `${targetDir.normalized}/${basename(targetPath)}`
@@ -229,7 +246,7 @@ export class StorageService {
       uploaded.push({
         name: basename(targetPath),
         path: relativeSavedPath,
-        size: file.size ?? file.buffer.length
+        size: file.size ?? writtenSize
       });
     }
 
@@ -237,13 +254,12 @@ export class StorageService {
   }
 
   async deleteItem(ownerId: string, volumeId: string, path: string): Promise<{ ok: true; path: string }> {
-    void ownerId;
     const normalized = this.normalizeRelativePath(path);
     if (!normalized) {
       throw new BadRequestException('path is required');
     }
 
-    const { fullPath } = this.resolveSafePath(volumeId, normalized);
+    const { fullPath } = this.resolveSafePath(ownerId, volumeId, normalized);
     let stats;
     try {
       stats = await fs.lstat(fullPath);
@@ -265,7 +281,6 @@ export class StorageService {
   }
 
   async moveItem(ownerId: string, volumeId: string, fromPath: string, toPath: string): Promise<{ ok: true; path: string }> {
-    void ownerId;
     const normalizedFrom = this.normalizeRelativePath(fromPath);
     const normalizedTo = this.normalizeRelativePath(toPath);
 
@@ -279,8 +294,8 @@ export class StorageService {
       throw new BadRequestException('Cannot move a folder inside itself');
     }
 
-    const from = this.resolveSafePath(volumeId, normalizedFrom).fullPath;
-    const to = this.resolveSafePath(volumeId, normalizedTo).fullPath;
+    const from = this.resolveSafePath(ownerId, volumeId, normalizedFrom).fullPath;
+    const to = this.resolveSafePath(ownerId, volumeId, normalizedTo).fullPath;
 
     let fromStats;
     try {
@@ -322,7 +337,7 @@ export class StorageService {
   }
 
   async ensureTarget(ownerId: string, volumeId: string, path: string, type: 'file' | 'folder'): Promise<StorageTargetResponse> {
-    const { volume, normalized, fullPath } = this.resolveSafePath(volumeId, path);
+    const { volume, normalized, storageKey, fullPath } = this.resolveSafePath(ownerId, volumeId, path);
     if (!normalized) {
       throw new BadRequestException('path is required');
     }
@@ -351,7 +366,7 @@ export class StorageService {
     const existing = await this.fileModel
       .findOne({
         ownerId: ownerObjectId,
-        storageKey: normalized,
+        storageKey,
         volumeId: volumeFilter,
         isFolder: type === 'folder'
       })
@@ -372,7 +387,7 @@ export class StorageService {
         name,
         mimeType: 'folder',
         size: 0,
-        storageKey: normalized,
+        storageKey,
         volumeId: volume.id
       });
       const saved = await created.save();
@@ -385,7 +400,7 @@ export class StorageService {
       name,
       mimeType: this.guessMimeType(name),
       size: stats.size,
-      storageKey: normalized,
+      storageKey,
       volumeId: volume.id
     });
     const saved = await created.save();
@@ -397,7 +412,7 @@ export class StorageService {
     volumeId: string,
     path: string
   ): Promise<{ fullPath: string; mimeType: string; filename: string }> {
-    const { volume, normalized, fullPath } = this.resolveSafePath(volumeId, path);
+    const { normalized, fullPath } = this.resolveSafePath(ownerId, volumeId, path);
     if (!normalized) {
       throw new BadRequestException('path is required');
     }
@@ -477,5 +492,25 @@ export class StorageService {
     }
 
     throw new ConflictException('Unable to allocate filename');
+  }
+
+  private async persistUploadedFile(file: Express.Multer.File, targetPath: string): Promise<number> {
+    if (file.path) {
+      try {
+        await fs.rename(file.path, targetPath);
+      } catch (error) {
+        const err = error as NodeJS.ErrnoException;
+        if (err.code !== 'EXDEV') throw err;
+        await fs.copyFile(file.path, targetPath);
+        await fs.unlink(file.path).catch(() => undefined);
+      }
+      const stats = await fs.stat(targetPath);
+      return stats.size;
+    }
+    if (file.buffer) {
+      await fs.writeFile(targetPath, file.buffer);
+      return file.buffer.length;
+    }
+    throw new BadRequestException('Missing uploaded file payload');
   }
 }

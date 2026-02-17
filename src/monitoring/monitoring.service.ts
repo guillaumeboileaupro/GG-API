@@ -139,6 +139,13 @@ type MonitoringSummary = {
     totalGb: number;
     cachedGb: number;
   };
+  runtime: {
+    processRssMb: number;
+    processHeapUsedMb: number;
+    containerUsedMb: number | null;
+    containerLimitMb: number | null;
+    containerUsedPercent: number | null;
+  };
   storage: {
     usedGb: number;
     totalGb: number;
@@ -202,6 +209,7 @@ export class MonitoringService {
       cpuTemp,
       loadLabel,
       ramInfo,
+      containerMemoryInfo,
       uptimeHours,
       pingStats,
       networkSpeed,
@@ -214,6 +222,7 @@ export class MonitoringService {
       this.getCpuTemp(),
       this.getLoadLabel(),
       this.getMemoryInfo(),
+      this.getContainerMemoryInfo(),
       this.getUptimeHours(),
       this.getPingStats(),
       this.getNetworkSpeed(),
@@ -277,6 +286,13 @@ export class MonitoringService {
         usedPercent: usedMemoryPercent
       },
       ram: ramInfo,
+      runtime: {
+        processRssMb: Number((process.memoryUsage().rss / 1024 / 1024).toFixed(1)),
+        processHeapUsedMb: Number((process.memoryUsage().heapUsed / 1024 / 1024).toFixed(1)),
+        containerUsedMb: containerMemoryInfo.usedMb,
+        containerLimitMb: containerMemoryInfo.limitMb,
+        containerUsedPercent: containerMemoryInfo.usedPercent
+      },
       storage: {
         usedGb: storageUsage.usedGb,
         totalGb: storageUsage.totalGb,
@@ -514,6 +530,109 @@ export class MonitoringService {
       totalGb: this.bytesToGb(total),
       cachedGb: cached
     };
+  }
+
+  private async getContainerMemoryInfo(): Promise<{ usedMb: number | null; limitMb: number | null; usedPercent: number | null }> {
+    const dockerInfo = await this.getDockerContainerMemoryInfo();
+    if (dockerInfo) {
+      return dockerInfo;
+    }
+
+    if (os.platform() !== 'linux') {
+      return { usedMb: null, limitMb: null, usedPercent: null };
+    }
+
+    const tryRead = async (usedPath: string, limitPath: string) => {
+      try {
+        const usedRaw = (await fs.readFile(usedPath, 'utf8')).trim();
+        const limitRaw = (await fs.readFile(limitPath, 'utf8')).trim();
+        const usedBytes = Number.parseInt(usedRaw, 10);
+        const parsedLimit = limitRaw === 'max' ? Number.NaN : Number.parseInt(limitRaw, 10);
+        if (!Number.isFinite(usedBytes)) return null;
+        const usedMb = Number((usedBytes / 1024 / 1024).toFixed(1));
+        const limitMb = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Number((parsedLimit / 1024 / 1024).toFixed(1)) : null;
+        const usedPercent = limitMb && limitMb > 0 ? Number(((usedMb / limitMb) * 100).toFixed(1)) : null;
+        return { usedMb, limitMb, usedPercent };
+      } catch {
+        return null;
+      }
+    };
+
+    const cgroupV2 = await tryRead('/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.max');
+    if (cgroupV2) return cgroupV2;
+
+    const cgroupV1 = await tryRead('/sys/fs/cgroup/memory/memory.usage_in_bytes', '/sys/fs/cgroup/memory/memory.limit_in_bytes');
+    if (cgroupV1) return cgroupV1;
+
+    return { usedMb: null, limitMb: null, usedPercent: null };
+  }
+
+  private async getDockerContainerMemoryInfo(): Promise<{ usedMb: number | null; limitMb: number | null; usedPercent: number | null } | null> {
+    const containerPattern = (process.env.MONITORING_DOCKER_CONTAINER || 'gg-project').trim().toLowerCase();
+    if (!containerPattern) return null;
+    try {
+      const { stdout } = await execFileAsync('docker', ['stats', '--no-stream', '--format', '{{.Name}}\t{{.MemUsage}}']);
+      const lines = stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (!lines.length) return null;
+
+      const entries = lines
+        .map((line) => {
+          const [nameRaw, memRaw] = line.split('\t');
+          return { name: (nameRaw || '').trim(), mem: (memRaw || '').trim() };
+        })
+        .filter((entry) => entry.name && entry.mem && entry.mem.includes('/'));
+
+      if (!entries.length) return null;
+
+      const exact = entries.find((entry) => entry.name.toLowerCase() === containerPattern);
+      const partial = entries.find((entry) => entry.name.toLowerCase().includes(containerPattern));
+      const target = exact || partial;
+      if (!target) return null;
+
+      const [usedRaw, limitRaw] = target.mem.split('/').map((part) => part.trim());
+      const usedBytes = this.parseDockerMemoryToBytes(usedRaw);
+      const limitBytes = this.parseDockerMemoryToBytes(limitRaw);
+      if (usedBytes === null) return null;
+
+      const usedMb = Number((usedBytes / 1024 / 1024).toFixed(1));
+      const limitMb = limitBytes && Number.isFinite(limitBytes) && limitBytes > 0
+        ? Number((limitBytes / 1024 / 1024).toFixed(1))
+        : null;
+      const usedPercent = limitMb && limitMb > 0
+        ? Number(((usedMb / limitMb) * 100).toFixed(1))
+        : null;
+
+      return { usedMb, limitMb, usedPercent };
+    } catch {
+      return null;
+    }
+  }
+
+  private parseDockerMemoryToBytes(raw: string | undefined): number | null {
+    if (!raw) return null;
+    const cleaned = raw.replace(/,/g, '').trim();
+    const match = cleaned.match(/^([\d.]+)\s*([a-zA-Z]+)$/);
+    if (!match) return null;
+    const value = Number.parseFloat(match[1]);
+    if (!Number.isFinite(value)) return null;
+    const unit = match[2].toLowerCase();
+    const multipliers: Record<string, number> = {
+      b: 1,
+      kb: 1000,
+      mb: 1000 ** 2,
+      gb: 1000 ** 3,
+      tb: 1000 ** 4,
+      kib: 1024,
+      mib: 1024 ** 2,
+      gib: 1024 ** 3,
+      tib: 1024 ** 4
+    };
+    const multiplier = multipliers[unit];
+    if (!multiplier) return null;
+    return value * multiplier;
   }
 
   private async getCachedMemoryGb(): Promise<number> {

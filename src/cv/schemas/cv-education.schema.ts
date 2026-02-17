@@ -18,6 +18,9 @@ export class CvEducation {
   @Prop({ default: '' })
   year?: string;
 
+  @Prop({ default: '' })
+  logoUrl?: string;
+
   @Prop({ type: String, enum: ['orcid', 'rg', 'linkedin', 'manual'], default: 'manual' })
   source!: CvDataSource;
 

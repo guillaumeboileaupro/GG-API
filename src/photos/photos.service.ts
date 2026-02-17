@@ -17,11 +17,13 @@ import * as sharp from 'sharp';
 import { basename, extname, join, relative, sep } from 'path';
 import { resolveStoragePath, resolveThumbnailPath, resolveThumbnailsDir } from '../common/storage-path';
 import { getDefaultStorageVolume, getStorageVolumeById, getStorageVolumes, resolveStorageVolume } from '../common/storage-volumes';
+import { appConfig } from '../common/config';
 import { DriveService } from '../drive/drive.service';
 import { FileDocument } from '../drive/schemas/file.schema';
 import { AlbumsService } from '../albums/albums.service';
 import { Photo, PhotoDocument } from './schemas/photo.schema';
 import { THUMBNAIL_QUEUE } from './photos.constants';
+import { PhotoAiKeywordScore, PhotoAiService } from './photo-ai.service';
 
 const IMAGE_EXTENSIONS = new Set([
   'jpg',
@@ -61,12 +63,33 @@ const SKIP_SCAN_DIRS = new Set([
   'lost+found'
 ]);
 
+export type PhotoAiAnalyzeResponse = {
+  photo: PhotoDto;
+  keywords: PhotoAiKeywordScore[];
+  caption: string;
+  source: string;
+  analyzedAt: string;
+};
+
+export type PhotoAiSearchItem = {
+  photo: PhotoDto;
+  score: number;
+  matches: string[];
+};
+
+export type PhotoAiSearchResponse = {
+  keywords: string[];
+  total: number;
+  items: PhotoAiSearchItem[];
+};
+
 @Injectable()
 export class PhotosService {
   constructor(
     @InjectModel(Photo.name) private readonly photoModel: Model<PhotoDocument>,
     @Inject(forwardRef(() => DriveService)) private readonly driveService: DriveService,
     private readonly albumsService: AlbumsService,
+    private readonly photoAiService: PhotoAiService,
     @Inject(THUMBNAIL_QUEUE) private readonly thumbnailQueue: Queue
   ) {}
 
@@ -245,6 +268,104 @@ export class PhotosService {
     return this.toDto(saved, file);
   }
 
+  async analyzePhotoAi(
+    ownerId: string,
+    photoId: string,
+    candidateKeywords: string[] = []
+  ): Promise<PhotoAiAnalyzeResponse> {
+    const photo = await this.findOwned(ownerId, photoId);
+    const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
+    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
+    await fs.access(filePath);
+
+    const analyzed = await this.photoAiService.analyze({
+      filePath,
+      filename: photo.originalName || photo.filename,
+      description: photo.description,
+      locationName: photo.locationName,
+      candidateKeywords
+    });
+
+    photo.aiKeywords = analyzed.keywords;
+    photo.aiCaption = analyzed.caption;
+    photo.aiSource = analyzed.source;
+    photo.aiUpdatedAt = new Date();
+    const saved = await photo.save();
+
+    return {
+      photo: this.toDto(saved, file),
+      keywords: saved.aiKeywords ?? [],
+      caption: saved.aiCaption ?? '',
+      source: saved.aiSource ?? analyzed.source,
+      analyzedAt: saved.aiUpdatedAt?.toISOString?.() ?? new Date().toISOString()
+    };
+  }
+
+  async searchByAiKeywords(
+    ownerId: string,
+    rawKeywords: string,
+    requestedLimit?: number
+  ): Promise<PhotoAiSearchResponse> {
+    const keywords = this.extractKeywords(rawKeywords);
+    if (!keywords.length) {
+      throw new BadRequestException('At least one keyword is required');
+    }
+
+    const limit = Math.min(200, Math.max(1, requestedLimit ?? 60));
+    const scanLimit = Math.max(limit * 4, 200);
+    const photos = await this.photoModel
+      .find({
+        ownerId: new Types.ObjectId(ownerId),
+        isDeleted: { $ne: true }
+      })
+      .sort({ takenAt: -1, createdAt: -1 })
+      .limit(scanLimit)
+      .exec();
+
+    const fileIds = photos.map((photo) => photo.fileId.toString());
+    const files = await this.driveService.findOwnedByIds(ownerId, fileIds);
+    const fileMap = new Map(files.map((file) => [file._id.toString(), file]));
+
+    let remainingAutoAnalyses = appConfig.photoAiAutoAnalyzeOnSearch
+      ? Math.max(0, appConfig.photoAiSearchAnalyzeLimit ?? 0)
+      : 0;
+
+    const items: PhotoAiSearchItem[] = [];
+    for (const photo of photos) {
+      const file = fileMap.get(photo.fileId.toString());
+      if (!file) continue;
+
+      let scored = this.scorePhotoAgainstKeywords(photo, keywords);
+      if (!scored.score && remainingAutoAnalyses > 0) {
+        const didAnalyze = await this.tryAutoAnalyzeForSearch(photo, file, keywords);
+        if (didAnalyze) {
+          remainingAutoAnalyses -= 1;
+          scored = this.scorePhotoAgainstKeywords(photo, keywords);
+        }
+      }
+      if (!scored.score) continue;
+
+      items.push({
+        photo: this.toDto(photo, file),
+        score: Number(scored.score.toFixed(4)),
+        matches: scored.matches
+      });
+    }
+
+    items.sort((left, right) => {
+      if (right.score !== left.score) return right.score - left.score;
+      const leftDate = Date.parse(left.photo.takenAt || left.photo.createdAt || '') || 0;
+      const rightDate = Date.parse(right.photo.takenAt || right.photo.createdAt || '') || 0;
+      return rightDate - leftDate;
+    });
+
+    return {
+      keywords,
+      total: items.length,
+      items: items.slice(0, limit)
+    };
+  }
+
   async scanDisks(ownerId: string, volumeId?: string): Promise<PhotoScanResultDto> {
     const startedAt = Date.now();
     const volumes = volumeId ? [resolveStorageVolume(volumeId)] : getStorageVolumes();
@@ -346,6 +467,10 @@ export class PhotosService {
       locationLng: photo.locationLng ?? undefined,
       locationPlaceId: photo.locationPlaceId,
       isFavorite: photo.isFavorite ?? false,
+      aiKeywords: photo.aiKeywords ?? [],
+      aiCaption: photo.aiCaption ?? '',
+      aiSource: photo.aiSource ?? '',
+      aiUpdatedAt: photo.aiUpdatedAt?.toISOString?.(),
       diskId: storage.diskId,
       diskLabel: storage.diskLabel,
       storageType: storage.storageType,
@@ -353,6 +478,142 @@ export class PhotosService {
       thumbnailUrl: `/photos/${photo._id.toString()}/thumbnail`,
       createdAt: photo.createdAt?.toISOString()
     } as PhotoDto;
+  }
+
+  private extractKeywords(value: string): string[] {
+    if (!value) return [];
+    const chunks = value
+      .split(/[,\n;]+/)
+      .map((chunk) => chunk.trim())
+      .filter(Boolean);
+
+    const expanded = chunks.flatMap((chunk) => {
+      const nested = chunk
+        .split(/\s+/)
+        .map((part) => part.trim())
+        .filter((part) => part.length >= 2);
+      return [chunk, ...nested];
+    });
+
+    return Array.from(
+      new Set(
+        expanded
+          .map((keyword) => this.normalizeKeyword(keyword))
+          .filter((keyword) => keyword.length >= 2)
+      )
+    ).slice(0, 50);
+  }
+
+  private normalizeKeyword(value: string): string {
+    return (value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  private tokenize(value: string): string[] {
+    return this.normalizeKeyword(value)
+      .split(/[^a-z0-9]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length >= 2);
+  }
+
+  private scorePhotoAgainstKeywords(
+    photo: PhotoDocument,
+    keywords: string[]
+  ): { score: number; matches: string[] } {
+    if (!keywords.length) return { score: 0, matches: [] };
+
+    const aiKeywords = (photo.aiKeywords ?? []).map((item) => ({
+      label: this.normalizeKeyword(item.label || ''),
+      score: typeof item.score === 'number' ? item.score : 0.6
+    }));
+    const caption = this.normalizeKeyword(photo.aiCaption || '');
+    const metadataTexts = [
+      photo.originalName || '',
+      photo.filename || '',
+      photo.description || '',
+      photo.locationName || ''
+    ].map((value) => this.normalizeKeyword(value));
+
+    let total = 0;
+    const matches = new Set<string>();
+
+    keywords.forEach((keyword) => {
+      let keywordScore = 0;
+
+      aiKeywords.forEach((item) => {
+        if (!item.label) return;
+        if (item.label === keyword) {
+          keywordScore = Math.max(keywordScore, 2 + item.score);
+          return;
+        }
+        if (item.label.includes(keyword) || keyword.includes(item.label)) {
+          keywordScore = Math.max(keywordScore, 1.5 + item.score * 0.8);
+        }
+      });
+
+      if (caption) {
+        if (caption.includes(keyword)) {
+          keywordScore = Math.max(keywordScore, 1.3);
+        } else {
+          const captionTokens = this.tokenize(caption);
+          if (captionTokens.some((token) => token.includes(keyword) || keyword.includes(token))) {
+            keywordScore = Math.max(keywordScore, 0.9);
+          }
+        }
+      }
+
+      for (const field of metadataTexts) {
+        if (!field) continue;
+        if (field.includes(keyword)) {
+          keywordScore = Math.max(keywordScore, 1);
+          break;
+        }
+        const tokens = this.tokenize(field);
+        if (tokens.some((token) => token.includes(keyword) || keyword.includes(token))) {
+          keywordScore = Math.max(keywordScore, 0.7);
+          break;
+        }
+      }
+
+      if (keywordScore > 0) {
+        total += keywordScore;
+        matches.add(keyword);
+      }
+    });
+
+    return {
+      score: total,
+      matches: Array.from(matches)
+    };
+  }
+
+  private async tryAutoAnalyzeForSearch(
+    photo: PhotoDocument,
+    file: FileDocument,
+    keywords: string[]
+  ): Promise<boolean> {
+    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
+    try {
+      await fs.access(filePath);
+      const analyzed = await this.photoAiService.analyze({
+        filePath,
+        filename: photo.originalName || photo.filename,
+        description: photo.description,
+        locationName: photo.locationName,
+        candidateKeywords: keywords
+      });
+      photo.aiKeywords = analyzed.keywords;
+      photo.aiCaption = analyzed.caption;
+      photo.aiSource = analyzed.source;
+      photo.aiUpdatedAt = new Date();
+      await photo.save();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private buildStorageInfo(file?: FileDocument): { diskId?: string; diskLabel?: string; storageType?: 'nas' | 'ftp' | 'local' } {

@@ -33,6 +33,12 @@ export class CvPublicController {
     return this.cvService.getPublicThesis();
   }
 
+  @Get('cv/profile-json')
+  @Get('public/cv/profile-json')
+  async getPublicProfileJson(): Promise<any> {
+    return this.cvService.getPublicHelperProfile();
+  }
+
   @Get('cv/:slug')
   @Get('public/cv/:slug')
   async getPublicBySlug(@Param('slug') slug: string): Promise<any> {

@@ -10,6 +10,10 @@ export type StorageVolumeConfig = {
 
 let cachedVolumes: StorageVolumeConfig[] | null = null;
 
+export function resetStorageVolumesCache(): void {
+  cachedVolumes = null;
+}
+
 function normalizeMountPath(value: string) {
   const trimmed = (value || '').trim();
   if (!trimmed) return '';

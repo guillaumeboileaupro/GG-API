@@ -71,6 +71,11 @@ export class CvLinksInputDto {
 
   @IsOptional()
   @IsString()
+  @IsUrl({ require_tld: false }, { message: 'github_url_invalid' })
+  githubUrl?: string;
+
+  @IsOptional()
+  @IsString()
   @Length(0, 160)
   email?: string;
 }
@@ -105,6 +110,12 @@ export class CvExperienceInputDto {
   description?: string;
 
   @IsOptional()
+  @IsString()
+  @Length(0, 600)
+  @IsUrl({ require_tld: false }, { message: 'experience_logo_url_invalid' })
+  logoUrl?: string;
+
+  @IsOptional()
   @IsIn(sources)
   source?: (typeof sources)[number];
 
@@ -131,6 +142,12 @@ export class CvEducationInputDto {
   @IsString()
   @Length(0, 24)
   year?: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(0, 600)
+  @IsUrl({ require_tld: false }, { message: 'education_logo_url_invalid' })
+  logoUrl?: string;
 
   @IsOptional()
   @IsIn(sources)

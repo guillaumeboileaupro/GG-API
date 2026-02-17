@@ -16,6 +16,7 @@ import {
 } from './schemas/raw-develop-settings.schema';
 import { RawPreset, RawPresetSchema } from './schemas/raw-preset.schema';
 import { RawDevelopService } from './raw-develop.service';
+import { PhotoAiService } from './photo-ai.service';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { RawDevelopService } from './raw-develop.service';
             connection: {
               host: appConfig.redisHost,
               port: appConfig.redisPort,
+              password: appConfig.redisPassword || undefined,
               lazyConnect: true
             }
           });
@@ -50,7 +52,8 @@ import { RawDevelopService } from './raw-develop.service';
       }
     },
     PhotosService,
-    RawDevelopService
+    RawDevelopService,
+    PhotoAiService
   ],
   exports: [PhotosService]
 })

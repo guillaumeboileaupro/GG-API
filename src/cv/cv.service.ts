@@ -5,9 +5,16 @@ import {
   NotFoundException
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
+import { Express } from 'express';
 import { Model, Types } from 'mongoose';
 import { appConfig } from '../common/config';
 import { UsersService } from '../users/users.service';
+import {
+  createEmptyCvProfile,
+  sanitizeCvHelperProfile,
+  validateCvHelperProfile
+} from './cv-helper-profile.validation';
+import { CvProfile as CvHelperProfile, CvHelperValidationError } from './dto/cv-helper-profile.dto';
 import { ImportLinkedinDto, ImportOrcidDto, ImportResearchGateDto } from './dto/import-cv.dto';
 import {
   CvEducationInputDto,
@@ -39,6 +46,12 @@ const CROSSREF_CACHE_TTL_MS = 30 * 60 * 1000;
 const GITHUB_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const HAL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const THESIS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CV_HELPER_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+type ZipLib = {
+  unzipSync: (buffer: Uint8Array) => Record<string, Uint8Array>;
+  strFromU8: (data: Uint8Array) => string;
+};
 
 type OrcidDate = {
   year?: { value?: string };
@@ -422,6 +435,169 @@ export class CvService {
     }
 
     return this.getMe(userId);
+  }
+
+  async getHelperProfile(userId: string): Promise<{
+    profile: CvHelperProfile;
+    source: 'stored' | 'fallback';
+    validationErrors: CvHelperValidationError[];
+  }> {
+    const profile = await this.ensureProfile(userId);
+    const stored = this.readStoredHelperProfile(profile);
+
+    if (stored) {
+      return {
+        profile: stored,
+        source: 'stored',
+        validationErrors: validateCvHelperProfile(stored)
+      };
+    }
+
+    const dto = await this.toDto(profile, false);
+    const fallback = this.mapLegacyDtoToHelperProfile(dto);
+    return {
+      profile: fallback,
+      source: 'fallback',
+      validationErrors: validateCvHelperProfile(fallback)
+    };
+  }
+
+  validateHelperProfile(payload: unknown): {
+    ok: boolean;
+    errors: CvHelperValidationError[];
+    profile: CvHelperProfile;
+  } {
+    const profile = sanitizeCvHelperProfile(payload);
+    const errors = validateCvHelperProfile(profile);
+    return {
+      ok: errors.length === 0,
+      errors,
+      profile
+    };
+  }
+
+  async saveHelperProfile(userId: string, payload: unknown): Promise<{
+    ok: true;
+    profile: CvHelperProfile;
+    legacyCv: any;
+  }> {
+    const validated = this.validateHelperProfile(payload);
+    if (!validated.ok) {
+      throw new BadRequestException({
+        message: 'Invalid CvProfile payload',
+        errors: validated.errors
+      });
+    }
+
+    const profile = await this.ensureProfile(userId);
+    profile.helperProfile = validated.profile as unknown as Record<string, unknown>;
+    this.syncProfileFromHelper(profile, validated.profile);
+    await profile.save();
+
+    await this.syncCollectionsFromHelper(userId, validated.profile);
+    const legacyCv = await this.getMe(userId);
+    return {
+      ok: true,
+      profile: validated.profile,
+      legacyCv
+    };
+  }
+
+  parseLinkedinZip(file: Express.Multer.File | undefined): {
+    profilePatch: {
+      experiences: CvExperienceInputDto[];
+      education: CvEducationInputDto[];
+      skills: CvSkillInputDto[];
+      linkedinUrl?: string;
+    };
+    warnings: string[];
+    files: string[];
+  } {
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('LinkedIn ZIP file is required');
+    }
+    if (file.size > CV_HELPER_MAX_UPLOAD_BYTES) {
+      throw new BadRequestException(`LinkedIn ZIP exceeds ${(CV_HELPER_MAX_UPLOAD_BYTES / 1024 / 1024).toFixed(0)} MB limit`);
+    }
+
+    const zipLib = this.getZipLib();
+    const archive = zipLib.unzipSync(new Uint8Array(file.buffer));
+    const entryNames = Object.keys(archive);
+    if (!entryNames.length) {
+      throw new BadRequestException('LinkedIn ZIP is empty');
+    }
+
+    const warnings: string[] = [];
+    const files = [...entryNames].sort();
+    const csvEntries = files.filter((name) => name.toLowerCase().endsWith('.csv'));
+
+    const findCsv = (...keywords: string[]): string | undefined => {
+      return csvEntries.find((name) => {
+        const normalized = this.key(name.replace(/\\/g, '/').split('/').pop() || name);
+        return keywords.some((keyword) => normalized.includes(this.key(keyword)));
+      });
+    };
+
+    const positionsFile = findCsv('positions', 'experience');
+    const educationFile = findCsv('education');
+    const skillsFile = findCsv('skills', 'skill');
+    const profileFile = files.find((name) => this.key(name).includes('profile'));
+
+    if (!positionsFile) {
+      warnings.push('Positions CSV not found (expected file like Positions.csv).');
+    }
+    if (!educationFile) {
+      warnings.push('Education CSV not found (expected file like Education.csv).');
+    }
+
+    const profilePatch = {
+      experiences: positionsFile
+        ? this.parseLinkedinPositionsCsv(zipLib.strFromU8(archive[positionsFile]))
+        : [],
+      education: educationFile
+        ? this.parseLinkedinEducationCsv(zipLib.strFromU8(archive[educationFile]))
+        : [],
+      skills: skillsFile
+        ? this.parseLinkedinSkillsCsv(zipLib.strFromU8(archive[skillsFile]))
+        : [],
+      linkedinUrl: profileFile
+        ? this.extractLinkedinUrl(zipLib.strFromU8(archive[profileFile]))
+        : undefined
+    };
+
+    return {
+      profilePatch,
+      warnings,
+      files
+    };
+  }
+
+  async getPublicHelperProfile(): Promise<{
+    configured: boolean;
+    profile: CvHelperProfile | null;
+  }> {
+    const publicProfile = await this.cvProfileModel
+      .findOne({ isPublic: true })
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .exec();
+
+    if (!publicProfile) {
+      return { configured: false, profile: null };
+    }
+
+    const stored = this.readStoredHelperProfile(publicProfile);
+    if (stored) {
+      return {
+        configured: true,
+        profile: this.sanitizeHelperProfileForPublic(stored)
+      };
+    }
+
+    const dto = await this.toDto(publicProfile, true);
+    return {
+      configured: true,
+      profile: this.sanitizeHelperProfileForPublic(this.mapLegacyDtoToHelperProfile(dto))
+    };
   }
 
   async getPublicBySlug(slug: string): Promise<any> {
@@ -928,6 +1104,9 @@ export class CvService {
     if (out.researchGateUrl !== undefined) {
       out.researchGateUrl = this.trimOrEmpty(out.researchGateUrl);
     }
+    if (out.githubUrl !== undefined) {
+      out.githubUrl = this.trimOrEmpty(out.githubUrl);
+    }
     if (out.email !== undefined) {
       out.email = this.trimOrEmpty(out.email);
     }
@@ -1170,6 +1349,490 @@ export class CvService {
     return String(dateParts[0]);
   }
 
+  private readStoredHelperProfile(profile: CvProfileDocument): CvHelperProfile | null {
+    const raw = profile.helperProfile;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return null;
+    }
+    return sanitizeCvHelperProfile(raw);
+  }
+
+  private sanitizeHelperProfileForPublic(input: CvHelperProfile): CvHelperProfile {
+    const profile = sanitizeCvHelperProfile(input);
+    const publicEmail = profile.contact.publicEmail || profile.identity.email;
+    return {
+      ...profile,
+      identity: {
+        ...profile.identity,
+        email: undefined
+      },
+      contact: {
+        ...profile.contact,
+        publicEmail: publicEmail || undefined
+      }
+    };
+  }
+
+  private mapLegacyDtoToHelperProfile(dto: any): CvHelperProfile {
+    const links = (dto?.links || {}) as Record<string, string | undefined>;
+    const fullName = this.trimOrEmpty(dto?.fullName || dto?.title || '');
+    const orcid = this.trimOrEmpty(links.orcidUrl || links.orcidId || '');
+    const halUrl = this.resolveHalLink(orcid, fullName);
+    const thesesUrl = this.resolveThesesLink(fullName);
+
+    const education = Array.isArray(dto?.education)
+      ? dto.education.map((item: any) => ({
+          school: this.trimOrEmpty(item?.institution || ''),
+          degree: this.trimOrEmpty(item?.degree || ''),
+          field: '',
+          startDate: this.extractYearOnly(item?.year) || '',
+          endDate: this.extractYearOnly(item?.year) || null,
+          location: '',
+          description: undefined,
+          logoKey: this.inferLogoKey(item?.institution || '')
+        }))
+      : [];
+
+    const experience = Array.isArray(dto?.experiences)
+      ? dto.experiences.map((item: any) => {
+          const split = this.splitDescriptionAndBullets(this.trimOrEmpty(item?.description || ''));
+          return {
+            company: this.trimOrEmpty(item?.organization || item?.company || ''),
+            role: this.trimOrEmpty(item?.title || ''),
+            startDate: this.normalizeDateValue(item?.startDate) || '',
+            endDate: this.normalizeDateValue(item?.endDate) || null,
+            location: '',
+            bullets: split.bullets,
+            description: split.description || undefined,
+            logoKey: this.inferLogoKey(item?.organization || item?.company || '')
+          };
+        })
+      : [];
+
+    const skillsRaw = Array.isArray(dto?.skills) ? dto.skills.map((item: any) => this.trimOrEmpty(item?.name || '')) : [];
+    const skills = {
+      languages: this.pickSkills(skillsRaw, ['english', 'french', 'spanish', 'german', 'italian', 'mandarin']),
+      programming: this.pickSkills(skillsRaw, ['typescript', 'javascript', 'python', 'java', 'go', 'rust', 'sql']),
+      tools: skillsRaw.filter(Boolean)
+    };
+
+    const publications = Array.isArray(dto?.publications)
+      ? dto.publications.map((item: any) => ({
+          title: this.trimOrEmpty(item?.title || ''),
+          authors: [],
+          venue: this.trimOrEmpty(item?.venue || ''),
+          year: this.extractYearOnly(item?.year) || undefined,
+          url: this.trimOrEmpty(item?.url || '') || undefined,
+          doi: this.trimOrEmpty(item?.doi || '') || undefined
+        }))
+      : [];
+
+    return sanitizeCvHelperProfile({
+      identity: {
+        fullName,
+        title: this.trimOrEmpty(dto?.headline || ''),
+        location: this.trimOrEmpty(dto?.location || ''),
+        summary: this.trimOrEmpty(dto?.bio || dto?.summary || ''),
+        email: this.trimOrEmpty(links.email || '') || undefined,
+        phone: undefined,
+        links: {
+          github: this.trimOrEmpty(links.githubUrl || ''),
+          linkedin: this.trimOrEmpty(links.linkedinUrl || ''),
+          researchgate: this.trimOrEmpty(links.researchGateUrl || ''),
+          orcid: orcid || undefined,
+          hal: halUrl || undefined,
+          theses: thesesUrl || undefined
+        }
+      },
+      education: education.filter((item: any) => item.school || item.degree),
+      experience: experience.filter((item: any) => item.company || item.role),
+      skills,
+      projects: [],
+      publications: publications.filter((item: any) => item.title),
+      theses: [],
+      interests: [],
+      contact: {
+        publicEmail: this.trimOrEmpty(links.email || '') || undefined,
+        contactFormEnabled: true
+      }
+    });
+  }
+
+  private syncProfileFromHelper(profile: CvProfileDocument, helper: CvHelperProfile): void {
+    profile.fullName = this.trimOrEmpty(helper.identity.fullName);
+    profile.headline = this.trimOrEmpty(helper.identity.title);
+    profile.bio = this.trimOrEmpty(helper.identity.summary);
+    profile.affiliation = this.trimOrEmpty(
+      helper.experience?.[0]?.company || helper.education?.[0]?.school || profile.affiliation || ''
+    );
+
+    const links = helper.identity.links || {};
+    const orcidId = this.extractOrcidId(links.orcid);
+
+    profile.links = {
+      ...profile.links,
+      email: this.trimOrEmpty(helper.contact.publicEmail || helper.identity.email || ''),
+      githubUrl: this.trimOrEmpty(links.github || ''),
+      linkedinUrl: this.trimOrEmpty(links.linkedin || ''),
+      researchGateUrl: this.trimOrEmpty(links.researchgate || ''),
+      orcidId: orcidId || '',
+      orcidUrl: orcidId ? `https://orcid.org/${orcidId}` : this.trimOrEmpty(links.orcid || '')
+    };
+
+    profile.sourceSettings = {
+      ...profile.sourceSettings,
+      linkedin: Boolean(profile.links.linkedinUrl),
+      researchgate: Boolean(profile.links.researchGateUrl),
+      orcid: Boolean(profile.links.orcidId)
+    };
+
+    profile.sectionsVisibility = {
+      ...profile.sectionsVisibility,
+      about: true,
+      experience: true,
+      publications: true,
+      education: true,
+      skills: true,
+      contact: Boolean(profile.links.email)
+    };
+  }
+
+  private async syncCollectionsFromHelper(userId: string, helper: CvHelperProfile): Promise<void> {
+    const experiences: CvExperienceInputDto[] = (helper.experience || [])
+      .map((item) => {
+        const bulletLines = (item.bullets || []).map((bullet) => `- ${this.trimOrEmpty(bullet)}`).filter(Boolean);
+        const description = [this.trimOrEmpty(item.description || ''), ...bulletLines].filter(Boolean).join('\n');
+        return {
+          title: this.trimOrEmpty(item.role),
+          organization: this.trimOrEmpty(item.company),
+          startDate: this.normalizeDateValue(item.startDate),
+          endDate: this.normalizeDateValue(item.endDate),
+          description,
+          logoUrl: this.resolveLogoFromKey(item.logoKey),
+          source: 'manual' as const,
+          hidden: false
+        };
+      })
+      .filter((item) => item.title);
+
+    const education: CvEducationInputDto[] = (helper.education || [])
+      .map((item) => ({
+        degree: [this.trimOrEmpty(item.degree), this.trimOrEmpty(item.field)].filter(Boolean).join(' - '),
+        institution: this.trimOrEmpty(item.school),
+        year: this.extractYearOnly(item.endDate || item.startDate),
+        logoUrl: this.resolveLogoFromKey(item.logoKey),
+        source: 'manual' as const,
+        hidden: false
+      }))
+      .filter((item) => item.degree);
+
+    const publications: CvPublicationInputDto[] = [
+      ...(helper.publications || []).map((item) => ({
+        title: this.trimOrEmpty(item.title),
+        venue: this.trimOrEmpty(item.venue || ''),
+        year: this.extractYearOnly(item.year),
+        doi: this.trimOrEmpty(item.doi || ''),
+        url: this.trimOrEmpty(item.url || ''),
+        source: 'manual' as const,
+        hidden: false
+      })),
+      ...(helper.projects || []).map((item) => ({
+        title: this.trimOrEmpty(item.name),
+        venue: 'Project',
+        year: this.extractYearOnly(item.startDate || item.endDate || ''),
+        doi: '',
+        url: this.trimOrEmpty(item.url || ''),
+        source: 'manual' as const,
+        hidden: false
+      }))
+    ].filter((item) => item.title);
+
+    const skillsList = [
+      ...(helper.skills?.languages || []),
+      ...(helper.skills?.programming || []),
+      ...(helper.skills?.tools || [])
+    ];
+    const uniqueSkills = [...new Set(skillsList.map((item) => this.trimOrEmpty(item)).filter(Boolean))];
+    const skills: CvSkillInputDto[] = uniqueSkills.map((name) => ({
+      name,
+      source: 'manual',
+      hidden: false
+    }));
+
+    await this.replaceExperiences(userId, experiences);
+    await this.replaceEducation(userId, education);
+    await this.replacePublications(userId, publications);
+    await this.replaceSkills(userId, skills);
+  }
+
+  private parseLinkedinPositionsCsv(rawCsv: string): CvExperienceInputDto[] {
+    const rows = this.parseCsvRows(rawCsv);
+    return rows
+      .map((row) => {
+        const title = this.pickCsvField(row, ['title', 'position', 'job title', 'role']);
+        const organization = this.pickCsvField(row, ['company name', 'company', 'organization', 'employer']);
+        const startDate = this.normalizeDateValue(this.pickCsvField(row, ['started on', 'start date', 'from']));
+        const endDateRaw = this.pickCsvField(row, ['finished on', 'end date', 'to']);
+        const endDate = /present|current|actuel|maintenant/i.test(endDateRaw)
+          ? ''
+          : this.normalizeDateValue(endDateRaw);
+        const location = this.pickCsvField(row, ['location']);
+        const description = this.pickCsvField(row, ['description', 'notes', 'summary']);
+
+        return {
+          title: title || organization || 'Role',
+          organization,
+          startDate,
+          endDate,
+          description: [location, description].filter(Boolean).join(' | '),
+          source: 'linkedin' as const
+        };
+      })
+      .filter((item) => this.trimOrEmpty(item.title));
+  }
+
+  private parseLinkedinEducationCsv(rawCsv: string): CvEducationInputDto[] {
+    const rows = this.parseCsvRows(rawCsv);
+    return rows
+      .map((row) => {
+        const degree =
+          this.pickCsvField(row, ['degree name', 'degree', 'field of study']) ||
+          this.pickCsvField(row, ['program', 'title']);
+        const institution = this.pickCsvField(row, ['school name', 'institution', 'university', 'school']);
+        const endValue = this.pickCsvField(row, ['end date', 'finished on', 'graduation date', 'year']);
+        const startValue = this.pickCsvField(row, ['start date', 'started on']);
+        const year = this.extractYearOnly(endValue || startValue);
+
+        return {
+          degree: degree || institution || 'Degree',
+          institution,
+          year,
+          source: 'linkedin' as const
+        };
+      })
+      .filter((item) => this.trimOrEmpty(item.degree));
+  }
+
+  private parseLinkedinSkillsCsv(rawCsv: string): CvSkillInputDto[] {
+    const rows = this.parseCsvRows(rawCsv);
+    return rows
+      .map((row) => ({
+        name: this.pickCsvField(row, ['skill name', 'skill', 'name']),
+        level: this.pickCsvField(row, ['level', 'proficiency']),
+        source: 'linkedin' as const
+      }))
+      .filter((item) => this.trimOrEmpty(item.name));
+  }
+
+  private parseCsvRows(raw: string): Record<string, string>[] {
+    const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+    if (!text.trim()) return [];
+
+    const rows: string[][] = [];
+    let current = '';
+    let row: string[] = [];
+    let inQuotes = false;
+
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      const next = text[i + 1];
+
+      if (ch === '"') {
+        if (inQuotes && next === '"') {
+          current += '"';
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
+        continue;
+      }
+
+      if (!inQuotes && ch === ',') {
+        row.push(current);
+        current = '';
+        continue;
+      }
+
+      if (!inQuotes && ch === '\n') {
+        row.push(current);
+        rows.push(row);
+        row = [];
+        current = '';
+        continue;
+      }
+
+      current += ch;
+    }
+
+    row.push(current);
+    if (row.some((cell) => this.trimOrEmpty(cell))) {
+      rows.push(row);
+    }
+
+    if (!rows.length) return [];
+
+    const headers = rows[0].map((header) => this.trimOrEmpty(header));
+    return rows
+      .slice(1)
+      .map((values) => {
+        const record: Record<string, string> = {};
+        headers.forEach((header, index) => {
+          if (!header) return;
+          record[header] = this.trimOrEmpty(values[index] || '');
+        });
+        return record;
+      })
+      .filter((record) => Object.values(record).some(Boolean));
+  }
+
+  private pickCsvField(row: Record<string, string>, candidates: string[]): string {
+    for (const candidate of candidates) {
+      const wanted = this.key(candidate);
+      for (const [rowKey, value] of Object.entries(row)) {
+        if (this.key(rowKey) === wanted && this.trimOrEmpty(value)) {
+          return this.trimOrEmpty(value);
+        }
+      }
+    }
+    return '';
+  }
+
+  private normalizeDateValue(value: unknown): string {
+    const raw = this.trimOrEmpty(String(value || ''));
+    if (!raw) return '';
+
+    const direct = raw.match(/\b(19|20)\d{2}(?:-\d{2})?(?:-\d{2})?\b/);
+    if (direct) {
+      const parts = direct[0].split('-');
+      if (parts.length >= 2) {
+        parts[1] = parts[1].padStart(2, '0');
+      }
+      if (parts.length >= 3) {
+        parts[2] = parts[2].padStart(2, '0');
+      }
+      return parts.join('-');
+    }
+
+    const yearMatch = raw.match(/\b(19|20)\d{2}\b/);
+    if (!yearMatch) return '';
+    const year = yearMatch[0];
+
+    const monthMap: Record<string, string> = {
+      jan: '01',
+      feb: '02',
+      mar: '03',
+      apr: '04',
+      may: '05',
+      jun: '06',
+      jul: '07',
+      aug: '08',
+      sep: '09',
+      oct: '10',
+      nov: '11',
+      dec: '12'
+    };
+    const lower = raw.toLowerCase();
+    const monthKey = Object.keys(monthMap).find((key) => lower.includes(key));
+    if (monthKey) {
+      return `${year}-${monthMap[monthKey]}`;
+    }
+    return year;
+  }
+
+  private extractYearOnly(value: unknown): string {
+    const normalized = this.normalizeDateValue(value);
+    const match = normalized.match(/\b(19|20)\d{2}\b/);
+    return match?.[0] || '';
+  }
+
+  private extractLinkedinUrl(raw: string): string | undefined {
+    const match = String(raw || '').match(/https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/[A-Za-z0-9\-_/%.?=&]+/i);
+    const value = this.trimOrEmpty(match?.[0] || '');
+    return value || undefined;
+  }
+
+  private getZipLib(): ZipLib {
+    try {
+      return require('fflate') as ZipLib;
+    } catch (_error) {
+      throw new InternalServerErrorException('ZIP parsing dependency is unavailable on this server');
+    }
+  }
+
+  private splitDescriptionAndBullets(raw: string): { description: string; bullets: string[] } {
+    const lines = String(raw || '')
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((line) => this.trimOrEmpty(line))
+      .filter(Boolean);
+    const bullets: string[] = [];
+    const descriptionLines: string[] = [];
+    for (const line of lines) {
+      if (/^[-*•]\s+/.test(line)) {
+        bullets.push(line.replace(/^[-*•]\s+/, '').trim());
+      } else {
+        descriptionLines.push(line);
+      }
+    }
+    return {
+      description: descriptionLines.join(' ').trim(),
+      bullets
+    };
+  }
+
+  private pickSkills(values: string[], keywords: string[]): string[] {
+    const lowerKeywords = keywords.map((item) => item.toLowerCase());
+    return values.filter((value) => {
+      const candidate = value.toLowerCase();
+      return lowerKeywords.some((keyword) => candidate.includes(keyword));
+    });
+  }
+
+  private inferLogoKey(value: string): string | undefined {
+    const normalized = this.key(value);
+    if (!normalized) return undefined;
+    if (normalized.includes('universite cote d azur') || normalized.includes('universite d azur')) return 'uca';
+    if (normalized.includes('observatoire cote d azur') || normalized.includes('oca')) return 'oca';
+    if (normalized.includes('cnrs')) return 'cnrs';
+    if (normalized.includes('research') || normalized.includes('r d')) return 'rnd';
+    return undefined;
+  }
+
+  private resolveLogoFromKey(key?: string): string {
+    const normalized = this.trimOrEmpty(key || '').toLowerCase();
+    if (!normalized) return '';
+    return `/assets/logos/${normalized}.svg`;
+  }
+
+  private extractOrcidId(raw?: string): string {
+    const candidate = this.trimOrEmpty(raw || '');
+    if (!candidate) return '';
+    const cleaned = candidate.replace(/^https?:\/\/orcid\.org\//i, '').trim().toUpperCase();
+    const match = cleaned.match(/^\d{4}-\d{4}-\d{4}-[\dX]{4}$/);
+    return match?.[0] || '';
+  }
+
+  private resolveHalLink(orcidOrUrl: string, fullName: string): string {
+    const configured = this.trimOrEmpty(appConfig.cvHalUrl || '');
+    if (configured) return configured;
+    const orcid = this.extractOrcidId(orcidOrUrl);
+    if (orcid) {
+      return `https://hal.science/search/index/?q=${encodeURIComponent(orcid)}`;
+    }
+    if (this.trimOrEmpty(fullName)) {
+      return `https://hal.science/search/index/?q=${encodeURIComponent(fullName)}`;
+    }
+    return '';
+  }
+
+  private resolveThesesLink(fullName: string): string {
+    const configured = this.trimOrEmpty(appConfig.cvThesesUrl || '');
+    if (configured) return configured;
+    const author = this.trimOrEmpty(fullName || this.resolveCvAuthorName());
+    if (!author) return '';
+    return `https://theses.fr/?q=${encodeURIComponent(author)}`;
+  }
+
   private getCached<T>(store: Map<string, CachedEntry<T>>, key: string): CachedEntry<T> | null {
     const cached = store.get(key);
     if (!cached) return null;
@@ -1211,6 +1874,7 @@ export class CvService {
         startDate: this.trimOrEmpty(item.startDate || ''),
         endDate: this.trimOrEmpty(item.endDate || ''),
         description: this.trimOrEmpty(item.description || ''),
+        logoUrl: this.trimOrEmpty(item.logoUrl || ''),
         source: item.source || 'manual',
         hidden: Boolean(item.hidden)
       }))
@@ -1232,6 +1896,7 @@ export class CvService {
         degree: this.trimOrEmpty(item.degree),
         institution: this.trimOrEmpty(item.institution || ''),
         year: this.trimOrEmpty(item.year || ''),
+        logoUrl: this.trimOrEmpty(item.logoUrl || ''),
         source: item.source || 'manual',
         hidden: Boolean(item.hidden)
       }))
@@ -1299,7 +1964,8 @@ export class CvService {
         organization: this.trimOrEmpty(item.organization || ''),
         startDate: this.trimOrEmpty(item.startDate || ''),
         endDate: this.trimOrEmpty(item.endDate || ''),
-        description: this.trimOrEmpty(item.description || '')
+        description: this.trimOrEmpty(item.description || ''),
+        logoUrl: this.trimOrEmpty(item.logoUrl || '')
       };
       if (!normalized.title) continue;
 
@@ -1323,6 +1989,7 @@ export class CvService {
         current.startDate = normalized.startDate || current.startDate;
         current.endDate = normalized.endDate || current.endDate;
         current.description = normalized.description || current.description;
+        current.logoUrl = normalized.logoUrl || current.logoUrl;
         current.source = source;
         await current.save();
       }
@@ -1341,7 +2008,8 @@ export class CvService {
       const normalized = {
         degree: this.trimOrEmpty(item.degree),
         institution: this.trimOrEmpty(item.institution || ''),
-        year: this.trimOrEmpty(item.year || '')
+        year: this.trimOrEmpty(item.year || ''),
+        logoUrl: this.trimOrEmpty(item.logoUrl || '')
       };
       if (!normalized.degree) continue;
 
@@ -1363,6 +2031,7 @@ export class CvService {
         current.degree = normalized.degree || current.degree;
         current.institution = normalized.institution || current.institution;
         current.year = normalized.year || current.year;
+        current.logoUrl = normalized.logoUrl || current.logoUrl;
         current.source = source;
         await current.save();
       }
@@ -1481,14 +2150,15 @@ export class CvService {
 
   private resolveExternalLinks(): CvExternalLinks {
     const orcidId = this.safeNormalizeOrcidId(appConfig.cvOrcidId || '');
+    const configuredGithubUrl = this.trimOrEmpty(appConfig.cvGithubUrl || appConfig.contactPublicGithub || '');
     const githubUsername = this.trimOrEmpty(appConfig.cvGithubUsername || '');
-    const linkedinUrl = this.trimOrEmpty(appConfig.cvLinkedinUrl || '');
+    const linkedinUrl = this.trimOrEmpty(appConfig.cvLinkedinUrl || appConfig.contactPublicLinkedin || '');
     const researchGateUrl = this.trimOrEmpty(appConfig.cvResearchGateUrl || '');
     return {
       linkedinUrl: linkedinUrl || undefined,
       researchGateUrl: researchGateUrl || undefined,
       orcidUrl: orcidId ? `https://orcid.org/${orcidId}` : undefined,
-      githubUrl: githubUsername ? `https://github.com/${githubUsername}` : undefined
+      githubUrl: configuredGithubUrl || (githubUsername ? `https://github.com/${githubUsername}` : undefined)
     };
   }
 
@@ -1646,8 +2316,11 @@ export class CvService {
     const fallbackOrcidId = isPublic ? this.safeNormalizeOrcidId(appConfig.cvOrcidId) : '';
     const resolvedOrcidId = profile.links?.orcidId || fallbackOrcidId || undefined;
     const resolvedOrcidUrl = profile.links?.orcidUrl || (resolvedOrcidId ? `https://orcid.org/${resolvedOrcidId}` : undefined);
-    const resolvedLinkedin = profile.links?.linkedinUrl || (isPublic ? this.trimOrEmpty(appConfig.cvLinkedinUrl || '') : '');
+    const resolvedLinkedin =
+      profile.links?.linkedinUrl ||
+      (isPublic ? this.trimOrEmpty(appConfig.cvLinkedinUrl || appConfig.contactPublicLinkedin || '') : '');
     const resolvedResearchGate = profile.links?.researchGateUrl || (isPublic ? this.trimOrEmpty(appConfig.cvResearchGateUrl || '') : '');
+    const resolvedGithub = profile.links?.githubUrl || (isPublic ? this.resolveExternalLinks().githubUrl || '' : '');
     const resolvedPdfUrl = this.trimOrEmpty(appConfig.cvPdfPath || '') || undefined;
     const configuredSubtitle = isPublic ? this.trimOrEmpty(appConfig.cvSubtitle || '') : '';
     const configuredLocation = isPublic ? this.trimOrEmpty(appConfig.cvLocation || '') : '';
@@ -1671,6 +2344,7 @@ export class CvService {
         orcidUrl: resolvedOrcidUrl,
         linkedinUrl: resolvedLinkedin || undefined,
         researchGateUrl: resolvedResearchGate || undefined,
+        githubUrl: resolvedGithub || undefined,
         email: isContactVisible ? profile.links?.email || undefined : undefined
       },
       contactSummary: isContactVisible
@@ -1688,6 +2362,7 @@ export class CvService {
             startDate: item.startDate || undefined,
             endDate: item.endDate || undefined,
             description: item.description || undefined,
+            logoUrl: item.logoUrl || undefined,
             source: item.source,
             hidden: item.hidden
           })),
@@ -1698,6 +2373,7 @@ export class CvService {
             degree: item.degree,
             institution: item.institution,
             year: item.year || undefined,
+            logoUrl: item.logoUrl || undefined,
             source: item.source,
             hidden: item.hidden
           })),

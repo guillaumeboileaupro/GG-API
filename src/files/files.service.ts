@@ -97,7 +97,7 @@ export class FilesService {
     const safeName = this.sanitizeFilename(file.originalname);
     const targetPath = await this.resolveUniqueTargetPath(destinationDir, safeName);
 
-    await fs.writeFile(targetPath, file.buffer);
+    await this.persistUploadedFile(file, targetPath);
 
     const userRoot = this.getUserRoot(userId);
     const savedPath = this.toRelativePath(userRoot, targetPath);
@@ -325,6 +325,28 @@ export class FilesService {
     }
 
     throw new ConflictException('Unable to allocate filename');
+  }
+
+  private async persistUploadedFile(file: Express.Multer.File, targetPath: string): Promise<void> {
+    if (file.path) {
+      try {
+        await fs.rename(file.path, targetPath);
+        return;
+      } catch (error) {
+        const err = error as NodeJS.ErrnoException;
+        if (err.code !== 'EXDEV') throw err;
+        await fs.copyFile(file.path, targetPath);
+        await fs.unlink(file.path).catch(() => undefined);
+        return;
+      }
+    }
+
+    if (file.buffer) {
+      await fs.writeFile(targetPath, file.buffer);
+      return;
+    }
+
+    throw new BadRequestException('Missing uploaded file payload');
   }
 
   private toRelativePath(root: string, fullPath: string): string {

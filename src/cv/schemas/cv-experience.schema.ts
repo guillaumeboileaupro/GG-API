@@ -24,6 +24,9 @@ export class CvExperience {
   @Prop({ default: '' })
   description?: string;
 
+  @Prop({ default: '' })
+  logoUrl?: string;
+
   @Prop({ type: String, enum: ['orcid', 'rg', 'linkedin', 'manual'], default: 'manual' })
   source!: CvDataSource;
 
