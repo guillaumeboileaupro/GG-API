@@ -1,12 +1,17 @@
-import { IsEmail, IsIn, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, Matches, MinLength } from 'class-validator';
 import type { LoginRequestDto, RefreshRequestDto, RegisterRequestDto } from 'personal-cloud-shared';
+
+const strongPasswordPattern = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).+$/;
 
 export class RegisterDto implements RegisterRequestDto {
   @IsEmail()
   email!: string;
 
   @IsString()
-  @MinLength(6)
+  @MinLength(10)
+  @Matches(strongPasswordPattern, {
+    message: 'password must contain upper, lower, number and special character'
+  })
   password!: string;
 
   @IsString()
@@ -62,6 +67,9 @@ export class ResetPasswordDto {
   code?: string;
 
   @IsString()
-  @MinLength(6)
+  @MinLength(10)
+  @Matches(strongPasswordPattern, {
+    message: 'newPassword must contain upper, lower, number and special character'
+  })
   newPassword!: string;
 }

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException
 } from '@nestjs/common';
 import { Dirent, createReadStream, promises as fs } from 'fs';
@@ -236,6 +237,131 @@ export class FilesService {
     return createReadStream(fullPath);
   }
 
+  async inspectZip(userId: string, zipPath: string): Promise<{
+    zipPath: string;
+    entries: Array<{ path: string; size: number }>;
+  }> {
+    await this.ensureUserRoot(userId);
+    const normalizedZipPath = this.normalizeRelativePath(zipPath, false);
+    const { fullPath } = this.resolveUserPath(userId, normalizedZipPath);
+    this.assertZipPath(normalizedZipPath);
+
+    let stats;
+    try {
+      stats = await fs.stat(fullPath);
+    } catch {
+      throw new NotFoundException('ZIP file not found');
+    }
+    if (!stats.isFile()) {
+      throw new BadRequestException('Path is not a file');
+    }
+    if (stats.size > appConfig.filesMaxUploadBytes) {
+      throw new BadRequestException('ZIP exceeds allowed size limit');
+    }
+
+    let data: Buffer;
+    try {
+      data = await fs.readFile(fullPath);
+    } catch {
+      throw new NotFoundException('ZIP file not found');
+    }
+
+    const zipLib = this.getZipLib();
+    const archive = zipLib.unzipSync(new Uint8Array(data));
+    const entries = Object.entries(archive)
+      .filter(([entryPath]) => !entryPath.endsWith('/'))
+      .map(([entryPath, content]) => ({
+        path: this.normalizeZipEntryPath(entryPath),
+        size: content.byteLength
+      }))
+      .filter((item) => item.path)
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    if (!entries.length) {
+      throw new BadRequestException('ZIP archive is empty');
+    }
+
+    return {
+      zipPath: normalizedZipPath,
+      entries
+    };
+  }
+
+  async extractZip(
+    userId: string,
+    zipPath: string,
+    destinationPath?: string,
+    entries?: string[]
+  ): Promise<{ ok: true; destinationPath: string; extracted: number }> {
+    await this.ensureUserRoot(userId);
+    const normalizedZipPath = this.normalizeRelativePath(zipPath, false);
+    const normalizedDestinationPath = this.normalizeRelativePath(destinationPath || dirname(normalizedZipPath), true);
+    const { fullPath: zipFullPath } = this.resolveUserPath(userId, normalizedZipPath);
+    this.assertZipPath(normalizedZipPath);
+
+    const { fullPath: destinationFullPath } = this.resolveUserPath(userId, normalizedDestinationPath);
+    await fs.mkdir(destinationFullPath, { recursive: true });
+
+    let zipStats;
+    try {
+      zipStats = await fs.stat(zipFullPath);
+    } catch {
+      throw new NotFoundException('ZIP file not found');
+    }
+    if (!zipStats.isFile()) {
+      throw new BadRequestException('Path is not a file');
+    }
+    if (zipStats.size > appConfig.filesMaxUploadBytes) {
+      throw new BadRequestException('ZIP exceeds allowed size limit');
+    }
+
+    let data: Buffer;
+    try {
+      data = await fs.readFile(zipFullPath);
+    } catch {
+      throw new NotFoundException('ZIP file not found');
+    }
+
+    const zipLib = this.getZipLib();
+    const archive = zipLib.unzipSync(new Uint8Array(data));
+    const allEntryNames = Object.keys(archive)
+      .filter((entryPath) => !entryPath.endsWith('/'))
+      .map((entryPath) => this.normalizeZipEntryPath(entryPath))
+      .filter(Boolean);
+
+    if (!allEntryNames.length) {
+      throw new BadRequestException('ZIP archive is empty');
+    }
+
+    const requested = (entries || []).map((entry) => this.normalizeZipEntryPath(entry)).filter(Boolean);
+    const selected = requested.length ? requested : allEntryNames;
+    const selectedSet = new Set(selected);
+    let extracted = 0;
+
+    for (const originalEntryPath of Object.keys(archive)) {
+      if (originalEntryPath.endsWith('/')) continue;
+      const safeEntryPath = this.normalizeZipEntryPath(originalEntryPath);
+      if (!safeEntryPath || !selectedSet.has(safeEntryPath)) continue;
+
+      const content = archive[originalEntryPath];
+      const parts = safeEntryPath.split('/');
+      const fileName = parts.pop();
+      if (!fileName) continue;
+      const relativeDir = parts.join('/');
+      const targetDir = resolve(destinationFullPath, relativeDir);
+      await fs.mkdir(targetDir, { recursive: true });
+      const targetPath = await this.resolveUniqueTargetPath(targetDir, fileName);
+      await fs.writeFile(targetPath, content);
+      extracted += 1;
+    }
+
+    return {
+      ok: true,
+      destinationPath: normalizedDestinationPath,
+      extracted
+    };
+  }
+
   private async ensureUserRoot(userId: string): Promise<string> {
     const root = this.getUserRoot(userId);
     await fs.mkdir(root, { recursive: true });
@@ -367,5 +493,33 @@ export class FilesService {
     if (ext === '.zip') return 'application/zip';
     if (ext === '.mp4') return 'video/mp4';
     return 'application/octet-stream';
+  }
+
+  private assertZipPath(path: string) {
+    if (extname(path).toLowerCase() !== '.zip') {
+      throw new BadRequestException('Only .zip files are supported');
+    }
+  }
+
+  private normalizeZipEntryPath(entryPath: string): string {
+    const cleaned = (entryPath || '').replace(/\\/g, '/').trim();
+    const parts = cleaned.split('/').filter(Boolean);
+    if (!parts.length) return '';
+    if (parts.some((segment) => segment === '.' || segment === '..' || segment.includes('\0'))) {
+      throw new BadRequestException('Invalid ZIP entry path');
+    }
+    return parts.join('/');
+  }
+
+  private getZipLib(): {
+    unzipSync: (buffer: Uint8Array) => Record<string, Uint8Array>;
+  } {
+    try {
+      return require('fflate') as {
+        unzipSync: (buffer: Uint8Array) => Record<string, Uint8Array>;
+      };
+    } catch (_error) {
+      throw new InternalServerErrorException('ZIP parsing dependency is unavailable on this server');
+    }
   }
 }

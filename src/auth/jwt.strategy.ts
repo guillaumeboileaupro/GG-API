@@ -5,9 +5,6 @@ import { Request } from 'express';
 import { appConfig } from '../common/config';
 import { UsersService } from '../users/users.service';
 
-const adminEmail = (process.env.ADMIN_EMAIL || '').trim() || 'guillaume.boileaupro@gmail.com';
-const adminEmailNormalized = adminEmail.toLowerCase();
-
 const cookieTokenExtractor = (req: Request | undefined): string | null => {
   const raw = req?.headers?.cookie;
   if (!raw) return null;
@@ -55,22 +52,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       if (user.isActive === false) {
         throw new UnauthorizedException('Account disabled');
       }
-      const email = (user.email || '').toLowerCase();
-      if (email && adminEmailNormalized && email === adminEmailNormalized) {
-        if (user.role !== 'admin') {
-          user.role = 'admin';
-          await user.save();
-        }
-      } else if (user.role === 'admin') {
-        user.role = 'user';
-        await user.save();
-      }
       return { userId: user._id.toString(), email: user.email, role: user.role };
-    } catch (err) {
-      if (err instanceof UnauthorizedException) {
-        throw err;
+    } catch (error) {
+      if (error instanceof UnauthorizedException) {
+        throw error;
       }
-      return { userId: payload.sub, email: payload.email, role: payload.role };
+      throw new UnauthorizedException('Invalid token');
     }
   }
 }

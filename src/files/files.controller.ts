@@ -25,6 +25,7 @@ import { CreateFolderDto } from './dto/create-folder.dto';
 import { DeleteFileQueryDto, ListFilesQueryDto } from './dto/list-files.dto';
 import { MoveFileDto } from './dto/move-file.dto';
 import { UploadFileDto } from './dto/upload-file.dto';
+import { ExtractZipDto, InspectZipQueryDto } from './dto/zip.dto';
 import { FilesService } from './files.service';
 import { MulterExceptionFilter } from './filters/multer-exception.filter';
 
@@ -126,6 +127,22 @@ export class FilesController {
     }
 
     return this.filesService.move(user.userId, from, to);
+  }
+
+  @Get('files/zip/inspect')
+  async inspectZip(
+    @CurrentUser() user: { userId: string },
+    @Query() query: InspectZipQueryDto
+  ): Promise<any> {
+    return this.filesService.inspectZip(user.userId, query.path);
+  }
+
+  @Post('files/zip/extract')
+  async extractZip(
+    @CurrentUser() user: { userId: string },
+    @Body() body: ExtractZipDto
+  ): Promise<any> {
+    return this.filesService.extractZip(user.userId, body.zipPath, body.destinationPath, body.entries || []);
   }
 }
 
