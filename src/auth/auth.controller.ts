@@ -135,7 +135,7 @@ export class AuthController {
     res.cookie(REFRESH_COOKIE, refreshToken, {
       httpOnly: true,
       secure: this.isSecureCookie(req),
-      sameSite: 'lax',
+      sameSite: 'strict',
       maxAge: appConfig.refreshExpiresIn * 1000,
       path: REFRESH_COOKIE_PATH
     });
@@ -145,7 +145,7 @@ export class AuthController {
     res.clearCookie(REFRESH_COOKIE, {
       httpOnly: true,
       secure: this.isSecureCookie(req),
-      sameSite: 'lax',
+      sameSite: 'strict',
       path: REFRESH_COOKIE_PATH
     });
   }

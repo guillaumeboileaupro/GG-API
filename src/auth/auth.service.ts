@@ -19,9 +19,8 @@ import { RefreshToken, RefreshTokenDocument } from './schemas/refresh-token.sche
 import { UserSession, UserSessionDocument } from './schemas/user-session.schema';
 import { ResetPasswordDto } from './dto/auth-request.dto';
 
-const adminEmail = process.env.ADMIN_EMAIL ?? 'admin@example.com';
-const adminPassword = process.env.ADMIN_PASSWORD ?? 'Admin123!';
-const adminDisplayName = process.env.ADMIN_DISPLAY_NAME ?? 'Admin';
+const DEFAULT_ADMIN_EMAIL = 'admin@example.com';
+const DEFAULT_ADMIN_PASSWORD = 'Admin123!';
 
 export type RegisterPayload = {
   email: string;
@@ -44,14 +43,35 @@ export class AuthService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    if (!appConfig.bootstrapAdminEnabled) {
+      this.logger.log('Admin bootstrap disabled');
+      return;
+    }
+
+    if (appConfig.isProd) {
+      if (
+        appConfig.bootstrapAdminEmail.trim().toLowerCase() === DEFAULT_ADMIN_EMAIL.toLowerCase() ||
+        appConfig.bootstrapAdminPassword === DEFAULT_ADMIN_PASSWORD
+      ) {
+        throw new Error(
+          'Refusing to bootstrap admin in production with default ADMIN_EMAIL/ADMIN_PASSWORD. ' +
+            'Set strong credentials or disable BOOTSTRAP_ADMIN_ENABLED.'
+        );
+      }
+      if (appConfig.bootstrapAdminPassword.length < 12) {
+        throw new Error('ADMIN_PASSWORD must be at least 12 characters when BOOTSTRAP_ADMIN_ENABLED=true in production.');
+      }
+    }
+
     try {
+      const adminEmail = appConfig.bootstrapAdminEmail.trim().toLowerCase();
       const existing = await this.usersService.findByEmail(adminEmail);
       if (!existing) {
-        const passwordHash = await bcrypt.hash(adminPassword, 10);
+        const passwordHash = await bcrypt.hash(appConfig.bootstrapAdminPassword, 10);
         await this.usersService.create({
           email: adminEmail,
           passwordHash,
-          displayName: adminDisplayName,
+          displayName: appConfig.bootstrapAdminDisplayName || 'Admin',
           role: 'admin'
         });
         // eslint-disable-next-line no-console
@@ -73,17 +93,18 @@ export class AuthService implements OnModuleInit {
         throw new ConflictException('Email already in use');
       }
       if (existingUser.isActive === false) {
-        throw new UnauthorizedException('Account disabled');
+        throw new UnauthorizedException('Account pending admin approval');
       }
       return this.buildAuthResponse(existingUser, meta);
     }
     const passwordHash = await bcrypt.hash(payload.password, 10);
-    const user = await this.usersService.create({
+    await this.usersService.create({
       ...payload,
       passwordHash,
-      role: payload.email.toLowerCase() === adminEmail.toLowerCase() ? 'admin' : 'user'
+      role: 'user',
+      isActive: false
     });
-    return this.buildAuthResponse(user, meta);
+    throw new UnauthorizedException('Account pending admin approval');
   }
 
   

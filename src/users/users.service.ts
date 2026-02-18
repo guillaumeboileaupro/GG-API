@@ -12,6 +12,7 @@ interface CreateUserInput {
   lastName?: string;
   phone?: string;
   role?: 'user' | 'admin';
+  isActive?: boolean;
 }
 
 @Injectable()
@@ -26,7 +27,8 @@ export class UsersService {
       firstName: input.firstName,
       lastName: input.lastName,
       phone: input.phone,
-      role: input.role ?? 'user'
+      role: input.role ?? 'user',
+      isActive: input.isActive ?? true
     });
     return created.save();
   }

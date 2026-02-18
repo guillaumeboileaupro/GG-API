@@ -1,9 +1,9 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser = require('cookie-parser');
 import { promises as fs } from 'fs';
 import { json, urlencoded } from 'express';
+import { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
 import { appConfig } from './common/config';
 import {
@@ -52,6 +52,14 @@ async function bootstrap() {
     ].forEach((origin) => allowedOrigins.add(origin));
   }
 
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (req.method === 'OPTIONS' && origin && !allowedOrigins.has(origin)) {
+      return res.status(403).json({ message: 'CORS origin denied' });
+    }
+    next();
+  });
+
   app.enableCors({
     origin: (origin, callback) => {
       // Allow non-browser requests
@@ -59,9 +67,13 @@ async function bootstrap() {
       if (allowedOrigins.has(origin)) {
         return callback(null, true);
       }
-      return callback(new Error('Not allowed by CORS'));
+      // Return a clean CORS denial instead of bubbling as a 500.
+      return callback(null, false);
     },
-    credentials: true
+    credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-XSRF-TOKEN', 'X-Request-Id'],
+    optionsSuccessStatus: 204
   });
 
   app.useGlobalPipes(
@@ -73,6 +85,7 @@ async function bootstrap() {
   );
 
   if (!appConfig.isProd || appConfig.enableSwaggerInProd) {
+    const { DocumentBuilder, SwaggerModule } = await import('@nestjs/swagger');
     const config = new DocumentBuilder()
       .setTitle('Personal Cloud API')
       .setVersion('1.0')

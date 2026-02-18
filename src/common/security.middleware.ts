@@ -49,6 +49,7 @@ const csrfExemptPath = [
 ];
 
 export const securityHeadersMiddleware = (_req: Request, res: Response, next: NextFunction): void => {
+  const req = _req;
   if (!appConfig.enableSecurityHeaders) {
     return next();
   }
@@ -80,6 +81,11 @@ export const securityHeadersMiddleware = (_req: Request, res: Response, next: Ne
 
   if (appConfig.isProd && appConfig.forceHttps) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+  }
+
+  if (isSensitiveAuthPath(req.path || '')) {
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
   }
 
   next();
@@ -140,13 +146,17 @@ export const rateLimitMiddleware = (req: Request, res: Response, next: NextFunct
   const bucket = resolveRateBucket(req.path || '');
   const key = `${bucket}:${extractClientKey(req)}`;
   void consumeRateLimit(bucket, key)
-    .then(() => next())
+    .then((result) => {
+      applyRateLimitHeaders(res, bucket, result);
+      next();
+    })
     .catch((error) => {
       const rateError = toRateLimiterRes(error);
       if (!rateError) {
         logger.warn(`Rate limiter fallback due to error requestId=${getRequestId(req)}`);
         return next();
       }
+      applyRateLimitHeaders(res, bucket, rateError);
       const retryAfter = Math.max(1, Math.ceil(rateError.msBeforeNext / 1000));
       res.setHeader('Retry-After', String(retryAfter));
       logger.warn(`Rate limit hit bucket=${bucket} requestId=${getRequestId(req)}`);
@@ -165,6 +175,23 @@ const resolveRateBucket = (path: string): RateBucket => {
     return 'contact';
   }
   return 'default';
+};
+
+const isSensitiveAuthPath = (path: string): boolean => {
+  return (
+    path.startsWith('/auth/login') ||
+    path.startsWith('/auth/register') ||
+    path.startsWith('/auth/refresh') ||
+    path.startsWith('/auth/me')
+  );
+};
+
+const applyRateLimitHeaders = (res: Response, bucket: RateBucket, rate: RateLimiterRes): void => {
+  const rule = rateRules[bucket];
+  const resetSec = Math.max(1, Math.ceil(rate.msBeforeNext / 1000));
+  res.setHeader('X-RateLimit-Limit', String(rule.max));
+  res.setHeader('X-RateLimit-Remaining', String(Math.max(0, rate.remainingPoints)));
+  res.setHeader('X-RateLimit-Reset', String(resetSec));
 };
 
 const parseCookies = (req: Request): Record<string, string> => {
