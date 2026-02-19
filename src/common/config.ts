@@ -36,17 +36,18 @@ const parseOrigins = (value: string): string[] =>
 export const appConfig = {
   nodeEnv: process.env.NODE_ENV ?? 'local',
   isProd: (process.env.NODE_ENV ?? 'local') === 'production',
+  enforceAuthSecrets: toBool(process.env.ENFORCE_AUTH_SECRETS, (process.env.NODE_ENV ?? "local") !== "test"),
   port: parseInt(process.env.PORT ?? "3000", 10),
   trustProxy: toBool(process.env.TRUST_PROXY, true),
   mongoUri: process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/personal_cloud",
-  jwtSecret: process.env.JWT_SECRET ?? "dev_only_change_me_jwt_secret",
+  jwtSecret: process.env.JWT_SECRET ?? "",
   // Use numeric seconds to avoid jwt library treating a string as milliseconds.
   jwtExpiresIn: parseInt(process.env.JWT_EXPIRES_IN ?? "86400", 10),
   refreshSecret:
-    process.env.JWT_REFRESH_SECRET ?? process.env.REFRESH_SECRET ?? "dev_only_change_me_refresh_secret",
+    process.env.JWT_REFRESH_SECRET ?? process.env.REFRESH_SECRET ?? "",
   // Same here: keep refresh duration in seconds.
   refreshExpiresIn: parseInt(process.env.REFRESH_EXPIRES_IN ?? "604800", 10),
-  sessionSecret: process.env.SESSION_SECRET ?? "dev_only_change_me_session_secret",
+  sessionSecret: process.env.SESSION_SECRET ?? "",
   jwtIssuer: process.env.JWT_ISSUER ?? "gg-project-api",
   jwtAudience: process.env.JWT_AUDIENCE ?? "gg-project-web",
   refreshIssuer: process.env.JWT_REFRESH_ISSUER ?? "gg-project-api-refresh",
@@ -105,6 +106,8 @@ export const appConfig = {
   storageRoot: process.env.STORAGE_ROOT ?? '/data',
   uploadTmpDir: process.env.UPLOAD_TMP_DIR ?? '/tmp/personal-cloud-uploads',
   filesMaxUploadBytes: parseInt(process.env.FILES_MAX_UPLOAD_BYTES ?? "104857600", 10),
+  filesMaxZipEntries: parseInt(process.env.FILES_MAX_ZIP_ENTRIES ?? "4000", 10),
+  filesMaxZipUncompressedBytes: parseInt(process.env.FILES_MAX_ZIP_UNCOMPRESSED_BYTES ?? "524288000", 10),
   filesAllowedMimeTypes: parseScopes(process.env.FILES_ALLOWED_MIME_TYPES ?? ""),
   thumbnailsPath: process.env.THUMBNAILS_PATH ?? path.join(process.env.LOCALFS_BASE_PATH ?? path.resolve(process.cwd(), "data"), "thumbnails"),
   photoAiServiceUrl: process.env.PHOTO_AI_SERVICE_URL ?? "",
@@ -113,7 +116,7 @@ export const appConfig = {
   photoAiSearchAnalyzeLimit: parseInt(process.env.PHOTO_AI_SEARCH_ANALYZE_LIMIT ?? "8", 10),
   resetPasswordUrl: process.env.RESET_PASSWORD_URL ?? "http://localhost:4200/reset-password",
   resetPasswordExpiresMinutes: parseInt(process.env.RESET_PASSWORD_EXPIRES_MINUTES ?? "15", 10),
-  resetDebugReturnCode: (process.env.RESET_DEBUG_RETURN_CODE ?? (process.env.NODE_ENV === 'production' ? 'false' : 'true')) === 'true',
+  resetDebugReturnCode: (process.env.RESET_DEBUG_RETURN_CODE ?? "false") === "true",
   bootstrapAdminEnabled: toBool(process.env.BOOTSTRAP_ADMIN_ENABLED, (process.env.NODE_ENV ?? 'local') !== 'production'),
   bootstrapAdminEmail: process.env.ADMIN_EMAIL ?? 'admin@example.com',
   bootstrapAdminPassword: process.env.ADMIN_PASSWORD ?? 'Admin123!',
@@ -161,7 +164,16 @@ export const appConfig = {
 };
 
 const validateSecurityConfig = () => {
-  validateSecretsOrThrow(appConfig, process.env);
+  validateSecretsOrThrow(
+    {
+      isProd: appConfig.isProd,
+      enforceSecrets: appConfig.enforceAuthSecrets,
+      jwtSecret: appConfig.jwtSecret,
+      refreshSecret: appConfig.refreshSecret,
+      sessionSecret: appConfig.sessionSecret
+    },
+    process.env
+  );
 
   if (!appConfig.isProd) {
     return;

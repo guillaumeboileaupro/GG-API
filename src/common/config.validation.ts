@@ -2,6 +2,7 @@ export const MIN_SECRET_LENGTH = 32;
 
 export type SecretConfig = {
   isProd: boolean;
+  enforceSecrets?: boolean;
   jwtSecret: string;
   refreshSecret: string;
   sessionSecret: string;
@@ -33,7 +34,7 @@ const isPlaceholder = (value: string): boolean => {
 };
 
 export function validateSecretsOrThrow(cfg: SecretConfig, env: SecretsEnv = process.env): void {
-  if (!cfg.isProd) {
+  if (!cfg.isProd && !cfg.enforceSecrets) {
     return;
   }
 
