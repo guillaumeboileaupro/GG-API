@@ -1,4 +1,4 @@
-import { IsEmail, IsIn, IsOptional, IsString, Matches, MinLength } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, IsString, Matches, MinLength, ValidateIf } from 'class-validator';
 import type { LoginRequestDto, RefreshRequestDto, RegisterRequestDto } from 'personal-cloud-shared';
 
 const strongPasswordPattern = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z\d]).+$/;
@@ -54,15 +54,15 @@ export class ForgotPasswordRequestDto {
 }
 
 export class ResetPasswordDto {
-  @IsOptional()
+  @ValidateIf((o: ResetPasswordDto) => !(o.email && o.code))
   @IsString()
   token?: string;
 
-  @IsOptional()
+  @ValidateIf((o: ResetPasswordDto) => !o.token)
   @IsEmail()
   email?: string;
 
-  @IsOptional()
+  @ValidateIf((o: ResetPasswordDto) => !o.token)
   @IsString()
   code?: string;
 
