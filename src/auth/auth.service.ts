@@ -19,9 +19,6 @@ import { RefreshToken, RefreshTokenDocument } from './schemas/refresh-token.sche
 import { UserSession, UserSessionDocument } from './schemas/user-session.schema';
 import { ResetPasswordDto } from './dto/auth-request.dto';
 
-const DEFAULT_ADMIN_EMAIL = 'admin@example.com';
-const DEFAULT_ADMIN_PASSWORD = 'Admin123!';
-
 export type RegisterPayload = {
   email: string;
   password: string;
@@ -48,38 +45,29 @@ export class AuthService implements OnModuleInit {
       return;
     }
 
-    if (appConfig.isProd) {
-      if (
-        appConfig.bootstrapAdminEmail.trim().toLowerCase() === DEFAULT_ADMIN_EMAIL.toLowerCase() ||
-        appConfig.bootstrapAdminPassword === DEFAULT_ADMIN_PASSWORD
-      ) {
-        throw new Error(
-          'Refusing to bootstrap admin in production with default ADMIN_EMAIL/ADMIN_PASSWORD. ' +
-            'Set strong credentials or disable BOOTSTRAP_ADMIN_ENABLED.'
-        );
-      }
-      if (appConfig.bootstrapAdminPassword.length < 12) {
-        throw new Error('ADMIN_PASSWORD must be at least 12 characters when BOOTSTRAP_ADMIN_ENABLED=true in production.');
-      }
+    const adminEmail = appConfig.bootstrapAdminEmail.trim().toLowerCase();
+    const adminPassword = appConfig.bootstrapAdminPassword;
+    if (!adminEmail || !adminPassword) {
+      throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be set when BOOTSTRAP_ADMIN_ENABLED=true.');
+    }
+    if (adminPassword.length < 12) {
+      throw new Error('ADMIN_PASSWORD must be at least 12 characters when BOOTSTRAP_ADMIN_ENABLED=true.');
     }
 
     try {
-      const adminEmail = appConfig.bootstrapAdminEmail.trim().toLowerCase();
       const existing = await this.usersService.findByEmail(adminEmail);
       if (!existing) {
-        const passwordHash = await bcrypt.hash(appConfig.bootstrapAdminPassword, 10);
+        const passwordHash = await bcrypt.hash(adminPassword, 10);
         await this.usersService.create({
           email: adminEmail,
           passwordHash,
           displayName: appConfig.bootstrapAdminDisplayName || 'Admin',
           role: 'admin'
         });
-        // eslint-disable-next-line no-console
-        console.log(`[bootstrap] Admin créé: ${adminEmail}`);
+        this.logger.log(`Bootstrap admin created for ${this.safeEmail(adminEmail)}`);
       }
     } catch (err: unknown) {
-      // eslint-disable-next-line no-console
-      console.error('[bootstrap] Impossible de créer l’admin par défaut', err);
+      this.logger.error('Failed to bootstrap admin account', err instanceof Error ? err.stack : String(err));
     }
   }
 
@@ -298,8 +286,7 @@ export class AuthService implements OnModuleInit {
     }
 
     if (mode === 'code' || mode === 'both') {
-      // eslint-disable-next-line no-console
-      console.log(`[reset] code ${user.email}: ${code} (expire ${expiresMinutes} min)`);
+      this.logger.log(`Password reset code generated for ${this.safeEmail(user.email)} (expires ${expiresMinutes} min)`);
     }
 
     const response: { ok: true; expiresInMinutes: number; code?: string; resetUrl?: string } = {
@@ -351,8 +338,7 @@ export class AuthService implements OnModuleInit {
 
   private async trySendResetEmail(email: string, resetUrl: string) {
     if (!appConfig.smtpHost) {
-      // eslint-disable-next-line no-console
-      console.log(`[reset] email disabled, reset URL: ${resetUrl}`);
+      this.logger.warn(`SMTP not configured; password reset email skipped for ${this.safeEmail(email)}`);
       return;
     }
 

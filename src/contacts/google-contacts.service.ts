@@ -374,7 +374,7 @@ export class GoogleContactsService {
 
   private encrypt(value: string): EncryptedValue {
     const iv = randomBytes(12);
-    const key = scryptSync(appConfig.sessionSecret, 'google_contacts', 32);
+    const key = scryptSync(appConfig.sessionSecret, this.googleTokenSalt(), 32);
     const cipher = createCipheriv('aes-256-gcm', key, iv);
     const enc = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]).toString('base64');
     const tag = cipher.getAuthTag().toString('base64');
@@ -382,11 +382,19 @@ export class GoogleContactsService {
   }
 
   private decrypt(data: EncryptedValue) {
-    const key = scryptSync(appConfig.sessionSecret, 'google_contacts', 32);
+    const key = scryptSync(appConfig.sessionSecret, this.googleTokenSalt(), 32);
     const iv = Buffer.from(data.iv, 'base64');
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(Buffer.from(data.tag, 'base64'));
     const decrypted = Buffer.concat([decipher.update(Buffer.from(data.enc, 'base64')), decipher.final()]);
     return decrypted.toString('utf8');
+  }
+
+  private googleTokenSalt(): string {
+    const salt = appConfig.googleTokenEncryptionSalt.trim();
+    if (!salt) {
+      throw new BadRequestException('GOOGLE_TOKEN_ENCRYPTION_SALT is not configured');
+    }
+    return salt;
   }
 }

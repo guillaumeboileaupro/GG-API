@@ -89,7 +89,7 @@ export const appConfig = {
   csrfCookieTtlSec: parseInt(process.env.CSRF_COOKIE_TTL_SEC ?? "7200", 10),
   apiBodyLimit: process.env.API_BODY_LIMIT ?? "2mb",
   oauthStateTtlMs: parseInt(process.env.OAUTH_STATE_TTL_MS ?? "600000", 10),
-  oauthPkceRequired: toBool(process.env.OAUTH_PKCE_REQUIRED, true),
+  oauthPkceRequired: true,
   rateLimitWindowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS ?? "60000", 10),
   rateLimitMax: parseInt(process.env.RATE_LIMIT_MAX ?? "240", 10),
   rateLimitAuthWindowMs: parseInt(process.env.RATE_LIMIT_AUTH_WINDOW_MS ?? "900000", 10),
@@ -117,10 +117,11 @@ export const appConfig = {
   resetPasswordUrl: process.env.RESET_PASSWORD_URL ?? "http://localhost:4200/reset-password",
   resetPasswordExpiresMinutes: parseInt(process.env.RESET_PASSWORD_EXPIRES_MINUTES ?? "15", 10),
   resetDebugReturnCode: (process.env.RESET_DEBUG_RETURN_CODE ?? "false") === "true",
-  bootstrapAdminEnabled: toBool(process.env.BOOTSTRAP_ADMIN_ENABLED, (process.env.NODE_ENV ?? 'local') !== 'production'),
-  bootstrapAdminEmail: process.env.ADMIN_EMAIL ?? 'admin@example.com',
-  bootstrapAdminPassword: process.env.ADMIN_PASSWORD ?? 'Admin123!',
+  bootstrapAdminEnabled: toBool(process.env.BOOTSTRAP_ADMIN_ENABLED, false),
+  bootstrapAdminEmail: process.env.ADMIN_EMAIL ?? '',
+  bootstrapAdminPassword: process.env.ADMIN_PASSWORD ?? '',
   bootstrapAdminDisplayName: process.env.ADMIN_DISPLAY_NAME ?? 'Admin',
+  googleTokenEncryptionSalt: process.env.GOOGLE_TOKEN_ENCRYPTION_SALT ?? '',
   smtpHost: process.env.SMTP_HOST ?? "",
   smtpPort: parseInt(process.env.SMTP_PORT ?? "587", 10),
   smtpUser: process.env.SMTP_USER ?? "",
@@ -188,6 +189,10 @@ const validateSecurityConfig = () => {
     : [appConfig.corsOrigin].filter(Boolean);
   if (!explicitOrigins.length) {
     throw new Error("CORS_ALLOWED_ORIGINS or CORS_ORIGIN must be configured in production");
+  }
+
+  if (appConfig.googleClientId && appConfig.googleClientSecret && !appConfig.googleTokenEncryptionSalt) {
+    throw new Error("GOOGLE_TOKEN_ENCRYPTION_SALT is required in production when Google OAuth is enabled");
   }
 };
 

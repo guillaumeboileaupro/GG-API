@@ -46,7 +46,7 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response
   ): Promise<AuthSessionDto> {
-    const refreshToken = this.extractRefreshToken(req, body);
+    const refreshToken = this.extractRefreshToken(req);
     if (!refreshToken) {
       this.clearRefreshCookie(req, res);
       throw new UnauthorizedException('Missing refresh token');
@@ -78,7 +78,7 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response
   ): Promise<{ ok: true }> {
-    const refreshToken = this.extractRefreshToken(req, body);
+    const refreshToken = this.extractRefreshToken(req);
     await this.authService.logout(user.userId, refreshToken || undefined);
     this.clearRefreshCookie(req, res);
     return { ok: true };
@@ -150,15 +150,17 @@ export class AuthController {
     });
   }
 
-  private extractRefreshToken(req: Request, body?: Partial<RefreshDto>): string | null {
+  private extractRefreshToken(req: Request): string | null {
     const cookies = (req as Request & { cookies?: Record<string, string | undefined> }).cookies;
     const fromCookie = (cookies?.[REFRESH_COOKIE] || '').trim();
     if (fromCookie) {
       return fromCookie;
     }
-    const fromBody = (body?.refreshToken || '').trim();
-    if (fromBody) {
-      return fromBody;
+    const authHeader = req.headers.authorization;
+    const authValue = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    if (typeof authValue === 'string' && authValue.toLowerCase().startsWith('bearer ')) {
+      const token = authValue.slice(7).trim();
+      if (token) return token;
     }
     return null;
   }
