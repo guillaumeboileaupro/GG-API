@@ -23,6 +23,8 @@ export class FilesService {
   private readonly allowedMimeTypes = new Set(
     (appConfig.filesAllowedMimeTypes || []).map((value) => value.trim().toLowerCase()).filter(Boolean)
   );
+  private readonly zipMaxEntries = Math.max(1, appConfig.filesMaxZipEntries || 4000);
+  private readonly zipMaxUncompressedBytes = Math.max(1, appConfig.filesMaxZipUncompressedBytes || 524288000);
 
   async list(userId: string, path?: string): Promise<{ path: string; items: UserFileItem[] }> {
     await this.ensureUserRoot(userId);
@@ -268,6 +270,7 @@ export class FilesService {
 
     const zipLib = this.getZipLib();
     const archive = zipLib.unzipSync(new Uint8Array(data));
+    this.assertZipArchiveLimits(archive);
     const entries = Object.entries(archive)
       .filter(([entryPath]) => !entryPath.endsWith('/'))
       .map(([entryPath, content]) => ({
@@ -324,6 +327,7 @@ export class FilesService {
 
     const zipLib = this.getZipLib();
     const archive = zipLib.unzipSync(new Uint8Array(data));
+    this.assertZipArchiveLimits(archive);
     const allEntryNames = Object.keys(archive)
       .filter((entryPath) => !entryPath.endsWith('/'))
       .map((entryPath) => this.normalizeZipEntryPath(entryPath))
@@ -520,6 +524,22 @@ export class FilesService {
       };
     } catch (_error) {
       throw new InternalServerErrorException('ZIP parsing dependency is unavailable on this server');
+    }
+  }
+
+  private assertZipArchiveLimits(archive: Record<string, Uint8Array>): void {
+    let filesCount = 0;
+    let totalUncompressedBytes = 0;
+    for (const [entryPath, content] of Object.entries(archive)) {
+      if (entryPath.endsWith('/')) continue;
+      filesCount += 1;
+      totalUncompressedBytes += content.byteLength;
+      if (filesCount > this.zipMaxEntries) {
+        throw new BadRequestException('ZIP contains too many entries');
+      }
+      if (totalUncompressedBytes > this.zipMaxUncompressedBytes) {
+        throw new BadRequestException('ZIP uncompressed size exceeds allowed limit');
+      }
     }
   }
 }

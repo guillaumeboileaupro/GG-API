@@ -89,7 +89,7 @@ export class PhotosController {
         }
       }),
       fileFilter: (req, file, cb) => {
-        if (file.mimetype?.startsWith('image/')) {
+        if (file.mimetype?.startsWith('image/') && file.mimetype !== 'image/svg+xml') {
           cb(null, true);
           return;
         }
