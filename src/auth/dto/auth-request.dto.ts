@@ -36,6 +36,11 @@ export class LoginDto implements LoginRequestDto {
 
   @IsString()
   password!: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'otpCode must be 6 digits' })
+  otpCode?: string;
 }
 
 export class RefreshDto implements RefreshRequestDto {
@@ -72,4 +77,19 @@ export class ResetPasswordDto {
     message: 'newPassword must contain upper, lower, number and special character'
   })
   newPassword!: string;
+}
+
+export class EnableMfaDto {
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'code must be 6 digits' })
+  code!: string;
+}
+
+export class DisableMfaDto {
+  @IsString()
+  password!: string;
+
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'code must be 6 digits' })
+  code!: string;
 }

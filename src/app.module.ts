@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { appConfig } from './common/config';
+import { CommonModule } from './common/common.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { GroupsModule } from './groups/groups.module';
@@ -28,6 +29,7 @@ import { WeatherModule } from './weather/weather.module';
 
 @Module({
   imports: [
+    CommonModule,
     MongooseModule.forRoot(appConfig.mongoUri),
     AuthModule,
     UsersModule,

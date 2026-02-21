@@ -59,6 +59,18 @@ export class User {
   @Prop()
   lastLoginAt?: Date;
 
+  @Prop({ default: false })
+  mfaEnabled!: boolean;
+
+  @Prop()
+  mfaSecretEnc?: string;
+
+  @Prop()
+  mfaSecretIv?: string;
+
+  @Prop()
+  mfaSecretTag?: string;
+
   @Prop()
   createdAt?: Date;
 

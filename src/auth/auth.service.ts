@@ -3,7 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import { createHash, randomBytes, randomInt } from 'crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, scryptSync } from 'crypto';
 import * as nodemailer from 'nodemailer';
 import {
   AuthSessionDto,
@@ -13,11 +13,13 @@ import {
   RegisterRequestDto
 } from 'personal-cloud-shared';
 import { appConfig } from '../common/config';
+import { EphemeralStateService } from '../common/ephemeral-state.service';
 import { UsersService } from '../users/users.service';
 import { UserDocument } from '../users/schemas/user.schema';
 import { RefreshToken, RefreshTokenDocument } from './schemas/refresh-token.schema';
 import { UserSession, UserSessionDocument } from './schemas/user-session.schema';
 import { ResetPasswordDto } from './dto/auth-request.dto';
+import { buildOtpAuthUrl, generateTotpSecret, verifyTotpCode } from './mfa.util';
 
 export type RegisterPayload = {
   email: string;
@@ -31,12 +33,16 @@ export type RegisterPayload = {
 @Injectable()
 export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
+  private readonly mfaSetupPrefix = 'auth:mfa:setup:';
+  private readonly mfaSetupTtlMs = 10 * 60 * 1000;
+  private readonly mfaIssuer = 'GG-Project';
 
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     @InjectModel(RefreshToken.name) private readonly refreshModel: Model<RefreshTokenDocument>,
-    @InjectModel(UserSession.name) private readonly sessionModel: Model<UserSessionDocument>
+    @InjectModel(UserSession.name) private readonly sessionModel: Model<UserSessionDocument>,
+    private readonly stateStore: EphemeralStateService
   ) {}
 
   async onModuleInit() {
@@ -96,7 +102,10 @@ export class AuthService implements OnModuleInit {
   }
 
   
-  async login(body: LoginRequestDto, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
+  async login(
+    body: LoginRequestDto & { otpCode?: string },
+    meta?: { userAgent?: string; ip?: string }
+  ): Promise<AuthSessionDto> {
     const { email, password } = body;
     const user = await this.usersService.findByEmail(email);
     if (!user) {
@@ -114,8 +123,59 @@ export class AuthService implements OnModuleInit {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    this.ensureMfaIfEnabled(user, body.otpCode);
     await this.usersService.updateLastLogin(user._id.toString());
     return this.buildAuthResponse(user, meta);
+  }
+
+  async setupMfa(userId: string): Promise<{ secret: string; otpauthUrl: string; expiresInSeconds: number }> {
+    const user = await this.usersService.findById(userId);
+    const secret = generateTotpSecret();
+    await this.stateStore.setJson(this.mfaSetupKey(userId), { secret }, this.mfaSetupTtlMs);
+    return {
+      secret,
+      otpauthUrl: buildOtpAuthUrl(this.mfaIssuer, user.email, secret),
+      expiresInSeconds: Math.floor(this.mfaSetupTtlMs / 1000)
+    };
+  }
+
+  async enableMfa(userId: string, code: string): Promise<{ ok: true }> {
+    const pending = await this.stateStore.consumeJson<{ secret: string }>(this.mfaSetupKey(userId));
+    if (!pending?.secret) {
+      throw new BadRequestException('MFA setup expired, restart setup');
+    }
+    if (!verifyTotpCode(pending.secret, code)) {
+      throw new UnauthorizedException('Invalid MFA code');
+    }
+    const user = await this.usersService.findById(userId);
+    const encrypted = this.encryptMfaSecret(pending.secret);
+    user.mfaEnabled = true;
+    user.mfaSecretEnc = encrypted.enc;
+    user.mfaSecretIv = encrypted.iv;
+    user.mfaSecretTag = encrypted.tag;
+    await user.save();
+    return { ok: true };
+  }
+
+  async disableMfa(userId: string, payload: { password: string; code: string }): Promise<{ ok: true }> {
+    const user = await this.usersService.findById(userId);
+    const passwordOk = await bcrypt.compare(payload.password, user.passwordHash);
+    if (!passwordOk) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+    if (!user.mfaEnabled) {
+      return { ok: true };
+    }
+    const secret = this.resolveMfaSecret(user);
+    if (!verifyTotpCode(secret, payload.code)) {
+      throw new UnauthorizedException('Invalid MFA code');
+    }
+    user.mfaEnabled = false;
+    user.mfaSecretEnc = undefined;
+    user.mfaSecretIv = undefined;
+    user.mfaSecretTag = undefined;
+    await user.save();
+    return { ok: true };
   }
 
   async refresh(userId: string, refreshToken: string, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
@@ -255,6 +315,57 @@ export class AuthService implements OnModuleInit {
   private safeIp(ip?: string): string {
     if (!ip) return 'unknown';
     return ip.replace(/[^0-9a-fA-F:.,]/g, '').slice(0, 64) || 'unknown';
+  }
+
+  private ensureMfaIfEnabled(user: UserDocument, otpCode?: string): void {
+    if (!user.mfaEnabled) {
+      return;
+    }
+    const code = (otpCode || '').trim();
+    if (!code) {
+      throw new UnauthorizedException('MFA code required');
+    }
+    const secret = this.resolveMfaSecret(user);
+    if (!verifyTotpCode(secret, code)) {
+      throw new UnauthorizedException('Invalid MFA code');
+    }
+  }
+
+  private resolveMfaSecret(user: UserDocument): string {
+    if (!user.mfaSecretEnc || !user.mfaSecretIv || !user.mfaSecretTag) {
+      throw new UnauthorizedException('MFA secret not configured');
+    }
+    try {
+      const key = scryptSync(appConfig.sessionSecret, 'mfa_secret', 32);
+      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(user.mfaSecretIv, 'base64'));
+      decipher.setAuthTag(Buffer.from(user.mfaSecretTag, 'base64'));
+      const secret = Buffer.concat([
+        decipher.update(Buffer.from(user.mfaSecretEnc, 'base64')),
+        decipher.final()
+      ]).toString('utf8');
+      if (!secret) {
+        throw new UnauthorizedException('MFA secret not configured');
+      }
+      return secret;
+    } catch {
+      throw new UnauthorizedException('Invalid MFA secret');
+    }
+  }
+
+  private encryptMfaSecret(secret: string): { enc: string; iv: string; tag: string } {
+    const iv = randomBytes(12);
+    const key = scryptSync(appConfig.sessionSecret, 'mfa_secret', 32);
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    const enc = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]).toString('base64');
+    return {
+      enc,
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64')
+    };
+  }
+
+  private mfaSetupKey(userId: string): string {
+    return `${this.mfaSetupPrefix}${userId}`;
   }
 
   async requestPasswordReset(email: string, mode: 'email' | 'code' | 'both') {

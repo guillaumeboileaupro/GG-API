@@ -17,7 +17,7 @@ export class ContactsGoogleController {
   @Get('start')
   @UseGuards(JwtAuthGuard)
   async start(@CurrentUser() user: { userId: string }) {
-    const url = this.google.createAuthUrl(user.userId);
+    const url = await this.google.createAuthUrl(user.userId);
     return { url };
   }
 

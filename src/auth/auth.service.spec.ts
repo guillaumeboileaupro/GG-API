@@ -30,6 +30,7 @@ describe('AuthService', () => {
   let jwtService: AnyObj;
   let refreshModel: AnyObj;
   let sessionModel: AnyObj;
+  let stateStore: AnyObj;
 
   beforeEach(() => {
     usersService = {
@@ -59,11 +60,18 @@ describe('AuthService', () => {
       updateMany: jest.fn()
     };
 
+    stateStore = {
+      setJson: jest.fn(),
+      getJson: jest.fn(),
+      consumeJson: jest.fn()
+    };
+
     service = new AuthService(
       usersService as unknown as UsersService,
       jwtService as JwtService,
       refreshModel as any,
-      sessionModel as any
+      sessionModel as any,
+      stateStore as any
     );
   });
 
@@ -71,24 +79,23 @@ describe('AuthService', () => {
     jest.clearAllMocks();
   });
 
-  it('registers a new user and returns tokens', async () => {
+  it('register creates pending user and blocks login until admin approval', async () => {
     (usersService.findByEmail as jest.Mock).mockResolvedValue(null);
     const user = makeUser({ id: 'new-user' });
     (usersService.create as jest.Mock).mockResolvedValue(user);
     (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-new');
-    (jwtService.sign as jest.Mock).mockReturnValueOnce('access').mockReturnValueOnce('refresh');
-    (refreshModel.create as jest.Mock).mockResolvedValue(undefined);
-    (sessionModel.create as jest.Mock).mockResolvedValue(undefined);
 
-    const result = await service.register({
-      email: 'new@example.com',
-      password: 'secret',
-      displayName: 'New'
-    });
+    await expect(
+      service.register({
+        email: 'new@example.com',
+        password: 'secret',
+        displayName: 'New'
+      })
+    ).rejects.toBeInstanceOf(UnauthorizedException);
 
     expect(usersService.create).toHaveBeenCalled();
-    expect(result.token.accessToken).toBe('access');
-    expect(result.token.refreshToken).toBe('refresh');
+    expect(refreshModel.create).not.toHaveBeenCalled();
+    expect(sessionModel.create).not.toHaveBeenCalled();
   });
 
   it('register returns session for existing user with correct password', async () => {

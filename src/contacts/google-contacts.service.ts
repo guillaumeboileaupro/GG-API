@@ -4,6 +4,7 @@ import { google, people_v1 } from 'googleapis';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync } from 'crypto';
 import { Model, Types } from 'mongoose';
 import { appConfig } from '../common/config';
+import { EphemeralStateService } from '../common/ephemeral-state.service';
 import { Contact, ContactDocument } from './schemas/contact.schema';
 import {
   GoogleContactsIntegration,
@@ -11,22 +12,23 @@ import {
 } from './schemas/google-contacts.schema';
 
 type EncryptedValue = { enc: string; iv: string; tag: string };
+type OauthFlowState = { ownerId: string; codeVerifier: string; issuedAt: number };
 
 @Injectable()
 export class GoogleContactsService {
   private readonly logger = new Logger(GoogleContactsService.name);
-  private readonly oauthState = new Map<string, { ownerId: string; codeVerifier: string; issuedAt: number }>();
+  private readonly oauthStatePrefix = 'oauth:contacts:state:';
 
   constructor(
     @InjectModel(GoogleContactsIntegration.name)
     private readonly integrationModel: Model<GoogleContactsIntegrationDocument>,
     @InjectModel(Contact.name)
-    private readonly contactModel: Model<ContactDocument>
+    private readonly contactModel: Model<ContactDocument>,
+    private readonly stateStore: EphemeralStateService
   ) {}
 
-  createAuthUrl(ownerId: string) {
+  async createAuthUrl(ownerId: string): Promise<string> {
     const client = this.createClient();
-    this.cleanupOauthState();
     const state = this.createState(ownerId);
     const authOptions: any = {
       access_type: 'offline',
@@ -42,17 +44,17 @@ export class GoogleContactsService {
     };
     if (appConfig.oauthPkceRequired) {
       const verifier = this.createPkceVerifier();
-      this.oauthState.set(state, { ownerId, codeVerifier: verifier, issuedAt: Date.now() });
+      await this.stateStore.setJson(this.stateKey(state), { ownerId, codeVerifier: verifier, issuedAt: Date.now() }, appConfig.oauthStateTtlMs);
       authOptions.code_challenge = this.createPkceChallenge(verifier);
       authOptions.code_challenge_method = 'S256';
     } else {
-      this.oauthState.set(state, { ownerId, codeVerifier: '', issuedAt: Date.now() });
+      await this.stateStore.setJson(this.stateKey(state), { ownerId, codeVerifier: '', issuedAt: Date.now() }, appConfig.oauthStateTtlMs);
     }
     return client.generateAuthUrl(authOptions);
   }
 
   async handleCallback(code: string, state: string) {
-    const flow = this.consumeState(state);
+    const flow = await this.consumeState(state);
     const client = this.createClient();
     const tokenPayload = appConfig.oauthPkceRequired
       ? { code, codeVerifier: flow.codeVerifier, redirect_uri: process.env.GOOGLE_CONTACTS_REDIRECT_URI || appConfig.googleContactsRedirectUri }
@@ -306,7 +308,7 @@ export class GoogleContactsService {
     return Buffer.from(`${payload}.${sig}`).toString('base64url');
   }
 
-  private consumeState(state: string) {
+  private async consumeState(state: string): Promise<OauthFlowState> {
     const decoded = Buffer.from(state, 'base64url').toString('utf8');
     const [payload, sig] = decoded.split('.');
     if (!payload || !sig) {
@@ -320,11 +322,10 @@ export class GoogleContactsService {
     if (!ownerId) {
       throw new BadRequestException('Invalid state payload');
     }
-    const flow = this.oauthState.get(state);
+    const flow = await this.stateStore.consumeJson<OauthFlowState>(this.stateKey(state));
     if (!flow) {
       throw new BadRequestException('Invalid state session');
     }
-    this.oauthState.delete(state);
     if (flow.ownerId !== ownerId) {
       throw new BadRequestException('Invalid state owner');
     }
@@ -334,13 +335,8 @@ export class GoogleContactsService {
     return flow;
   }
 
-  private cleanupOauthState() {
-    const threshold = Date.now() - appConfig.oauthStateTtlMs;
-    for (const [state, flow] of this.oauthState.entries()) {
-      if (flow.issuedAt < threshold) {
-        this.oauthState.delete(state);
-      }
-    }
+  private stateKey(state: string): string {
+    return `${this.oauthStatePrefix}${state}`;
   }
 
   private createPkceVerifier(): string {
