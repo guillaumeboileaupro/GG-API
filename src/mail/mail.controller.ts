@@ -55,7 +55,7 @@ export class MailController {
   @Get('google')
   @UseGuards(JwtAuthGuard)
   async googleAuthUrl(@CurrentUser() user: { userId: string }, @Res() res: Response) {
-    const url = this.googleAuth.createAuthUrl(user.userId);
+    const url = await this.googleAuth.createAuthUrl(user.userId);
     return res.redirect(url);
   }
 
@@ -262,7 +262,7 @@ export class MailController {
   @Get('csrf')
   @UseGuards(JwtAuthGuard)
   async issueCsrf(@CurrentUser() user: { userId: string }) {
-    return { token: this.csrf.issueToken(user.userId) };
+    return { token: await this.csrf.issueToken(user.userId) };
   }
 
   @Get('gmail/labels')

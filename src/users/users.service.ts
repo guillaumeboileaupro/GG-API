@@ -81,6 +81,7 @@ export class UsersService {
       role: user.role,
       username: user.username,
       bio: user.bio,
+      mfaEnabled: user.mfaEnabled === true,
       avatarAssetId: user.avatarAssetId,
       lastLoginAt: user.lastLoginAt
     };

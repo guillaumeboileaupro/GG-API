@@ -7,7 +7,15 @@ import { appConfig } from '../common/config';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { JwtService } from '@nestjs/jwt';
-import { ForgotPasswordRequestDto, LoginDto, RefreshDto, RegisterDto, ResetPasswordDto } from './dto/auth-request.dto';
+import {
+  DisableMfaDto,
+  EnableMfaDto,
+  ForgotPasswordRequestDto,
+  LoginDto,
+  RefreshDto,
+  RegisterDto,
+  ResetPasswordDto
+} from './dto/auth-request.dto';
 import { JwtPayload } from './jwt.strategy';
 
 const REFRESH_COOKIE = 'pc_rt';
@@ -99,6 +107,27 @@ export class AuthController {
   @Post('forgot/confirm')
   async confirmPasswordReset(@Body() body: ResetPasswordDto) {
     return this.authService.resetPassword(body);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Post('mfa/setup')
+  async setupMfa(@CurrentUser() user: { userId: string }) {
+    return this.authService.setupMfa(user.userId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Post('mfa/enable')
+  async enableMfa(@CurrentUser() user: { userId: string }, @Body() body: EnableMfaDto) {
+    return this.authService.enableMfa(user.userId, body.code);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Post('mfa/disable')
+  async disableMfa(@CurrentUser() user: { userId: string }, @Body() body: DisableMfaDto) {
+    return this.authService.disableMfa(user.userId, body);
   }
 
   private decodeRefreshPayload(refreshToken: string | null): JwtPayload | null {

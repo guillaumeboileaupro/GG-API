@@ -5,7 +5,7 @@ import { MailCsrfService } from './csrf.service';
 export class MailCsrfGuard implements CanActivate {
   constructor(private readonly csrf: MailCsrfService) {}
 
-  canActivate(context: ExecutionContext) {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
     const method = req.method?.toUpperCase?.() ?? 'GET';
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
@@ -16,7 +16,7 @@ export class MailCsrfGuard implements CanActivate {
       throw new ForbiddenException('Missing user');
     }
     const token = req.headers['x-csrf-token'];
-    if (!this.csrf.validate(userId, typeof token === 'string' ? token : undefined)) {
+    if (!(await this.csrf.validate(userId, typeof token === 'string' ? token : undefined))) {
       throw new ForbiddenException('Invalid CSRF token');
     }
     return true;

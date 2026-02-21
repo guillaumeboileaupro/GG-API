@@ -24,7 +24,7 @@ export class AuthGoogleController {
     const accepts = String(req.headers['accept'] ?? '');
     const accountPageBase = `${appConfig.frontendBaseUrl.replace(/\/+$/, '')}/compte`;
     try {
-      const url = this.googleAuth.createAuthUrl(user.userId);
+      const url = await this.googleAuth.createAuthUrl(user.userId);
       if (accepts.includes('text/html')) {
         return res.redirect(302, url);
       }
