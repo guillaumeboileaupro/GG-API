@@ -7,7 +7,6 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { promises as fs } from 'fs';
-import { createReadStream } from 'fs';
 import { Readable } from 'stream';
 import * as sharp from 'sharp';
 import { resolveStoragePath } from '../common/storage-path';
@@ -27,6 +26,9 @@ import {
   RawDevelopSettingsDocument
 } from './schemas/raw-develop-settings.schema';
 import { RawPreset, RawPresetDocument } from './schemas/raw-preset.schema';
+
+const RAW_PREVIEW_JPEG_QUALITY = 96;
+const RAW_EXPORT_JPEG_DEFAULT_QUALITY = 97;
 
 @Injectable()
 export class RawDevelopService {
@@ -89,8 +91,14 @@ export class RawDevelopService {
     }
 
     try {
-      const pipeline = this.applyAdjustments(sharp(filePath), settings);
-      const buffer = await pipeline.jpeg({ quality: 82 }).toBuffer();
+      const pipeline = this.applyAdjustments(
+        sharp(filePath, { limitInputPixels: false }).rotate(),
+        settings
+      );
+      const buffer = await pipeline
+        .withMetadata()
+        .jpeg({ quality: RAW_PREVIEW_JPEG_QUALITY, chromaSubsampling: '4:4:4' })
+        .toBuffer();
       return { stream: Readable.from(buffer), fallback: false };
     } catch {
       try {
@@ -115,7 +123,7 @@ export class RawDevelopService {
       ? this.normalizeSettings(payload.settings)
       : await this.getSettings(userId, assetId);
 
-    const quality = payload?.quality ?? 90;
+    const quality = payload?.quality ?? RAW_EXPORT_JPEG_DEFAULT_QUALITY;
     if (quality < 1 || quality > 100) throw new BadRequestException('Invalid quality');
 
     const file = await this.photosService.getDriveFileForPhoto(userId, photo);
@@ -127,11 +135,17 @@ export class RawDevelopService {
     }
 
     try {
-      const pipeline = this.applyAdjustments(sharp(filePath), settings);
-      const buffer = await pipeline.jpeg({ quality }).toBuffer();
+      const pipeline = this.applyAdjustments(
+        sharp(filePath, { limitInputPixels: false }).rotate(),
+        settings
+      );
+      const buffer = await pipeline
+        .withMetadata()
+        .jpeg({ quality, chromaSubsampling: '4:4:4' })
+        .toBuffer();
       return { stream: Readable.from(buffer), fallback: false };
     } catch {
-      return { stream: createReadStream(filePath), fallback: true };
+      throw new BadRequestException('RAW export unavailable for this file');
     }
   }
 

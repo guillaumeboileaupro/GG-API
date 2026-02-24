@@ -63,6 +63,9 @@ const SKIP_SCAN_DIRS = new Set([
   'lost+found'
 ]);
 
+const THUMBNAIL_MAX_EDGE = 1024;
+const THUMBNAIL_JPEG_QUALITY = 92;
+
 export type PhotoAiAnalyzeResponse = {
   photo: PhotoDto;
   keywords: PhotoAiKeywordScore[];
@@ -673,9 +676,10 @@ export class PhotosService {
   }
 
   private async generateThumbnail(filePath: string, thumbnailPath: string) {
-    await sharp(filePath)
-      .resize({ width: 640, height: 640, fit: 'inside' })
-      .jpeg({ quality: 82 })
+    await sharp(filePath, { limitInputPixels: false })
+      .rotate()
+      .resize({ width: THUMBNAIL_MAX_EDGE, height: THUMBNAIL_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: THUMBNAIL_JPEG_QUALITY, chromaSubsampling: '4:4:4' })
       .toFile(thumbnailPath);
   }
 
