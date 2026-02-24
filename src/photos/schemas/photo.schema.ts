@@ -47,6 +47,12 @@ export class Photo {
   @Prop({ default: '' })
   locationName?: string;
 
+  @Prop({ default: '' })
+  locationCity?: string;
+
+  @Prop({ default: '' })
+  locationCountry?: string;
+
   @Prop({ type: Number, default: null })
   locationLat?: number | null;
 
@@ -55,6 +61,9 @@ export class Photo {
 
   @Prop({ default: '' })
   locationPlaceId?: string;
+
+  @Prop({ type: [String], default: [] })
+  manualKeywords?: string[];
 
   @Prop({ default: false })
   isFavorite?: boolean;

@@ -1,4 +1,4 @@
-import { IsBoolean, IsDateString, IsNumber, IsObject, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsBoolean, IsDateString, IsNumber, IsObject, IsOptional, IsString } from 'class-validator';
 import type { CreatePhotoRequestDto } from 'personal-cloud-shared';
 
 export class CreatePhotoDto implements CreatePhotoRequestDto {
@@ -30,6 +30,14 @@ export class CreatePhotoDto implements CreatePhotoRequestDto {
   locationName?: string;
 
   @IsOptional()
+  @IsString()
+  locationCity?: string;
+
+  @IsOptional()
+  @IsString()
+  locationCountry?: string;
+
+  @IsOptional()
   @IsNumber()
   locationLat?: number;
 
@@ -40,6 +48,11 @@ export class CreatePhotoDto implements CreatePhotoRequestDto {
   @IsOptional()
   @IsString()
   locationPlaceId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  manualKeywords?: string[];
 
   @IsOptional()
   @IsBoolean()
