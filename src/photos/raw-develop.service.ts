@@ -27,8 +27,18 @@ import {
 } from './schemas/raw-develop-settings.schema';
 import { RawPreset, RawPresetDocument } from './schemas/raw-preset.schema';
 
-const RAW_PREVIEW_JPEG_QUALITY = 96;
 const RAW_EXPORT_JPEG_DEFAULT_QUALITY = 97;
+const RAW_LOSSLESS_PNG_OPTIONS: sharp.PngOptions = {
+  compressionLevel: 0,
+  progressive: false
+};
+
+type RawBinaryResult = {
+  stream: Readable;
+  fallback: boolean;
+  contentType: 'image/jpeg' | 'image/png';
+  fileExtension: 'jpg' | 'png';
+};
 
 @Injectable()
 export class RawDevelopService {
@@ -73,7 +83,7 @@ export class RawDevelopService {
     userId: string,
     assetId: string,
     payload?: RawRenderDto
-  ): Promise<{ stream: Readable; fallback: boolean }>
+  ): Promise<RawBinaryResult>
   {
     const photo = await this.photosService.findOwned(userId, assetId);
     if (!isRawAsset(photo)) throw new ForbiddenException('RAW not available for this asset');
@@ -97,13 +107,23 @@ export class RawDevelopService {
       );
       const buffer = await pipeline
         .withMetadata()
-        .jpeg({ quality: RAW_PREVIEW_JPEG_QUALITY, chromaSubsampling: '4:4:4' })
+        .png(RAW_LOSSLESS_PNG_OPTIONS)
         .toBuffer();
-      return { stream: Readable.from(buffer), fallback: false };
+      return {
+        stream: Readable.from(buffer),
+        fallback: false,
+        contentType: 'image/png',
+        fileExtension: 'png'
+      };
     } catch {
       try {
         const thumbnail = await this.photosService.getThumbnailStream(userId, assetId);
-        return { stream: thumbnail, fallback: false };
+        return {
+          stream: thumbnail,
+          fallback: true,
+          contentType: 'image/jpeg',
+          fileExtension: 'jpg'
+        };
       } catch {
         throw new BadRequestException('RAW preview unavailable for this file');
       }
@@ -114,7 +134,7 @@ export class RawDevelopService {
     userId: string,
     assetId: string,
     payload?: RawExportDto
-  ): Promise<{ stream: Readable; fallback: boolean }>
+  ): Promise<RawBinaryResult>
   {
     const photo = await this.photosService.findOwned(userId, assetId);
     if (!isRawAsset(photo)) throw new ForbiddenException('RAW not available for this asset');
@@ -123,8 +143,11 @@ export class RawDevelopService {
       ? this.normalizeSettings(payload.settings)
       : await this.getSettings(userId, assetId);
 
+    const compressionRequested = payload?.allowCompression === true || typeof payload?.quality === 'number';
     const quality = payload?.quality ?? RAW_EXPORT_JPEG_DEFAULT_QUALITY;
-    if (quality < 1 || quality > 100) throw new BadRequestException('Invalid quality');
+    if (compressionRequested && (quality < 1 || quality > 100)) {
+      throw new BadRequestException('Invalid quality');
+    }
 
     const file = await this.photosService.getDriveFileForPhoto(userId, photo);
     const filePath = resolveStoragePath(file.storageKey, file.volumeId);
@@ -139,11 +162,29 @@ export class RawDevelopService {
         sharp(filePath, { limitInputPixels: false }).rotate(),
         settings
       );
-      const buffer = await pipeline
+      if (compressionRequested) {
+        const jpeg = await pipeline
+          .withMetadata()
+          .jpeg({ quality, chromaSubsampling: '4:4:4' })
+          .toBuffer();
+        return {
+          stream: Readable.from(jpeg),
+          fallback: false,
+          contentType: 'image/jpeg',
+          fileExtension: 'jpg'
+        };
+      }
+
+      const png = await pipeline
         .withMetadata()
-        .jpeg({ quality, chromaSubsampling: '4:4:4' })
+        .png(RAW_LOSSLESS_PNG_OPTIONS)
         .toBuffer();
-      return { stream: Readable.from(buffer), fallback: false };
+      return {
+        stream: Readable.from(png),
+        fallback: false,
+        contentType: 'image/png',
+        fileExtension: 'png'
+      };
     } catch {
       throw new BadRequestException('RAW export unavailable for this file');
     }

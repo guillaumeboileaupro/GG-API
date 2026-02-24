@@ -6,7 +6,12 @@ import { dirname } from 'path';
 import { FileItemDto } from 'personal-cloud-shared';
 import { FileItem, FileDocument } from './schemas/file.schema';
 import { PhotosService } from '../photos/photos.service';
-import { getDefaultStorageVolume, getStorageVolumeById, resolveStorageVolume } from '../common/storage-volumes';
+import {
+  getDefaultStorageVolume,
+  getStorageVolumeById,
+  getStorageVolumes,
+  resolveStorageVolume
+} from '../common/storage-volumes';
 import { resolveStorageDir, resolveStoragePath } from '../common/storage-path';
 import { getStorageRedundancyFallbackVolumes } from '../common/storage-redundancy';
 
@@ -256,7 +261,13 @@ export class DriveService {
     volumeId?: string | null
   ): Promise<{ fullPath: string; volumeId: string }> {
     const baseVolume = resolveStorageVolume(volumeId);
-    const candidates = [baseVolume.id, ...getStorageRedundancyFallbackVolumes(baseVolume.id)];
+    const candidates = Array.from(
+      new Set([
+        baseVolume.id,
+        ...getStorageRedundancyFallbackVolumes(baseVolume.id),
+        ...getStorageVolumes().map((volume) => volume.id)
+      ])
+    );
     for (const candidateVolumeId of candidates) {
       const candidatePath = resolveStoragePath(storageKey, candidateVolumeId);
       try {
