@@ -1,7 +1,7 @@
 import { Worker } from 'bullmq';
 import { promises as fs } from 'fs';
 import { dirname } from 'path';
-import sharp from 'sharp';
+import * as sharp from 'sharp';
 import { appConfig } from './common/config';
 
 const THUMBNAIL_MAX_EDGE = 1024;
