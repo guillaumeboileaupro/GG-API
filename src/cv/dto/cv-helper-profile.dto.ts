@@ -14,6 +14,7 @@ export type CvProfileIdentity = {
   title: string;
   location: string;
   summary: string;
+  photoUrl?: string;
   email?: string;
   phone?: string;
   links: CvProfileIdentityLinks;

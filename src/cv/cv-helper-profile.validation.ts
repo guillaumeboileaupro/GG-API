@@ -67,6 +67,7 @@ export const createEmptyCvProfile = (): CvProfile => ({
     title: '',
     location: '',
     summary: '',
+    photoUrl: undefined,
     email: undefined,
     phone: undefined,
     links: {}
@@ -96,6 +97,7 @@ const sanitizeIdentity = (value: unknown): CvProfileIdentity => {
     title: asString(src.title),
     location: asString(src.location),
     summary: asString(src.summary),
+    photoUrl: asOptionalString(src.photoUrl),
     email: asOptionalString(src.email),
     phone: asOptionalString(src.phone),
     links: {
@@ -239,9 +241,6 @@ export const validateCvHelperProfile = (value: unknown): CvHelperValidationError
   if (!profile.identity.title) {
     errors.push({ path: 'identity.title', message: 'title is required' });
   }
-  if (!profile.identity.summary) {
-    errors.push({ path: 'identity.summary', message: 'summary is required' });
-  }
 
   validateEmailIfDefined(errors, 'identity.email', profile.identity.email);
   validateEmailIfDefined(errors, 'contact.publicEmail', profile.contact.publicEmail);
@@ -252,6 +251,7 @@ export const validateCvHelperProfile = (value: unknown): CvHelperValidationError
   validateUrlIfDefined(errors, 'identity.links.orcid', profile.identity.links.orcid);
   validateUrlIfDefined(errors, 'identity.links.hal', profile.identity.links.hal);
   validateUrlIfDefined(errors, 'identity.links.theses', profile.identity.links.theses);
+  validateUrlIfDefined(errors, 'identity.photoUrl', profile.identity.photoUrl);
 
   profile.education.forEach((item, index) => {
     if (!item.school) errors.push({ path: `education[${index}].school`, message: 'school is required' });
@@ -308,6 +308,7 @@ export const validateCvHelperProfile = (value: unknown): CvHelperValidationError
   });
 
   pushIfTooLong(errors, 'identity.summary', profile.identity.summary);
+  pushIfTooLong(errors, 'identity.photoUrl', profile.identity.photoUrl);
 
   return errors;
 };

@@ -15,9 +15,80 @@ interface CreateUserInput {
   isActive?: boolean;
 }
 
+type UserPublicProfileLinks = {
+  github?: string;
+  linkedin?: string;
+  researchGate?: string;
+};
+
 @Injectable()
 export class UsersService {
   constructor(@InjectModel(User.name) private readonly userModel: Model<UserDocument>) {}
+
+  private toSlug(value: string): string {
+    return (value || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
+  private resolveNameParts(user: UserDocument): { first: string; last: string; full: string } {
+    const first = (user.firstName || '').trim();
+    const last = (user.lastName || '').trim();
+    const full = [first, last].filter(Boolean).join(' ').trim() || (user.displayName || '').trim();
+    return { first, last, full };
+  }
+
+  buildPublicProfileLinks(user: UserDocument): UserPublicProfileLinks {
+    const username = (user.username || '').trim();
+    const name = this.resolveNameParts(user);
+
+    const links: UserPublicProfileLinks = {};
+    if (username) {
+      links.github = `https://github.com/${username}`;
+      links.linkedin = `https://www.linkedin.com/in/${this.toSlug(username)}`;
+      links.researchGate = `https://www.researchgate.net/profile/${this.toSlug(username)}`;
+      return links;
+    }
+
+    if (name.full) {
+      const fullSlug = this.toSlug(name.full);
+      if (fullSlug) {
+        links.linkedin = `https://www.linkedin.com/in/${fullSlug}`;
+        links.researchGate = `https://www.researchgate.net/profile/${fullSlug}`;
+      }
+    }
+
+    return links;
+  }
+
+  async resolvePublicProfileLinks(user: UserDocument): Promise<{
+    links: UserPublicProfileLinks;
+    reachability: Record<string, { url: string; reachable: boolean | null; status?: number }>;
+  }> {
+    const links = this.buildPublicProfileLinks(user);
+    const reachability: Record<string, { url: string; reachable: boolean | null; status?: number }> = {};
+
+    const entries = Object.entries(links).filter(([, url]) => !!url) as Array<[string, string]>;
+    for (const [provider, url] of entries) {
+      try {
+        const response = await fetch(url, { method: 'HEAD' });
+        reachability[provider] = {
+          url,
+          reachable: response.ok,
+          status: response.status
+        };
+      } catch {
+        reachability[provider] = {
+          url,
+          reachable: null
+        };
+      }
+    }
+
+    return { links, reachability };
+  }
 
   async create(input: CreateUserInput): Promise<UserDocument> {
     const created = new this.userModel({
@@ -82,6 +153,7 @@ export class UsersService {
       username: user.username,
       bio: user.bio,
       mfaEnabled: user.mfaEnabled === true,
+      publicProfileLinks: this.buildPublicProfileLinks(user),
       avatarAssetId: user.avatarAssetId,
       lastLoginAt: user.lastLoginAt
     };

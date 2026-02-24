@@ -33,13 +33,72 @@ const parseOrigins = (value: string): string[] =>
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+const isLocalOrigin = (value: string): boolean => {
+  const normalized = (value || "").trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized.includes("localhost") ||
+    normalized.includes("127.0.0.1") ||
+    normalized.includes("0.0.0.0")
+  );
+};
+
+const isHttpsUrl = (value: string): boolean => {
+  const normalized = (value || "").trim().toLowerCase();
+  if (!normalized) return false;
+  return normalized.startsWith("https://");
+};
+
+const isPlaceholderLike = (value: string): boolean => {
+  const normalized = (value || "").trim().toLowerCase();
+  if (!normalized) return true;
+  return (
+    normalized.includes("change_me") ||
+    normalized.includes("replace") ||
+    normalized.includes("example") ||
+    normalized.includes("default") ||
+    normalized.includes("not_configured") ||
+    normalized.includes("todo")
+  );
+};
+
+const hasMongoAuthCredentials = (uri: string): boolean => {
+  const normalized = (uri || "").trim();
+  if (!normalized) return false;
+  return /^mongodb(\+srv)?:\/\/[^:/@]+:[^@]+@/i.test(normalized);
+};
+
+const encodeMongoCredential = (value: string): string => {
+  const raw = (value || "").trim();
+  if (!raw) return "";
+  try {
+    return encodeURIComponent(decodeURIComponent(raw));
+  } catch {
+    return encodeURIComponent(raw);
+  }
+};
+
+const sanitizeMongoUri = (uri: string): string => {
+  const normalized = (uri || "").trim();
+  if (!normalized) return normalized;
+  const match = normalized.match(/^(mongodb(?:\+srv)?:\/\/)([^@]+)@(.*)$/i);
+  if (!match) return normalized;
+  const [, prefix, credentialPart, suffix] = match;
+  const separator = credentialPart.indexOf(":");
+  if (separator < 0) return normalized;
+  const username = credentialPart.slice(0, separator);
+  const password = credentialPart.slice(separator + 1);
+  if (!username || !password) return normalized;
+  return `${prefix}${encodeMongoCredential(username)}:${encodeMongoCredential(password)}@${suffix}`;
+};
+
 export const appConfig = {
   nodeEnv: process.env.NODE_ENV ?? 'local',
   isProd: (process.env.NODE_ENV ?? 'local') === 'production',
   enforceAuthSecrets: toBool(process.env.ENFORCE_AUTH_SECRETS, (process.env.NODE_ENV ?? "local") !== "test"),
   port: parseInt(process.env.PORT ?? "3000", 10),
   trustProxy: toBool(process.env.TRUST_PROXY, true),
-  mongoUri: process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/personal_cloud",
+  mongoUri: sanitizeMongoUri(process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/personal_cloud"),
   jwtSecret: process.env.JWT_SECRET ?? "",
   // Use numeric seconds to avoid jwt library treating a string as milliseconds.
   jwtExpiresIn: parseInt(process.env.JWT_EXPIRES_IN ?? "86400", 10),
@@ -71,6 +130,13 @@ export const appConfig = {
         "https://www.googleapis.com/auth/contacts.readonly",
         "https://www.googleapis.com/auth/gmail.modify"
       ].join(" ")
+  ),
+  linkedinClientId: process.env.LINKEDIN_CLIENT_ID ?? "",
+  linkedinClientSecret: process.env.LINKEDIN_CLIENT_SECRET ?? "",
+  linkedinRedirectUri:
+    process.env.LINKEDIN_REDIRECT_URI ?? `http://localhost:${oauthHostPort}/cv/linkedin/callback`,
+  linkedinScopes: parseScopes(
+    process.env.LINKEDIN_SCOPES ?? ["openid", "profile", "email"].join(" ")
   ),
   appPublicUrl: process.env.APP_PUBLIC_URL ?? "http://localhost:4200",
   frontendBaseUrl: process.env.FRONTEND_BASE_URL ?? process.env.APP_PUBLIC_URL ?? "http://localhost:4200",
@@ -145,12 +211,31 @@ export const appConfig = {
   weatherDefaultCity: process.env.WEATHER_DEFAULT_CITY ?? "",
   weatherDefaultCountry: process.env.WEATHER_DEFAULT_COUNTRY ?? "",
   cvOrcidId: process.env.CV_ORCID_ID ?? "",
+  cvOrcidUrl: process.env.CV_ORCID_URL ?? "",
   cvSubtitle: process.env.CV_SUBTITLE ?? "",
   cvLocation: process.env.CV_LOCATION ?? "",
   cvContactSummary: process.env.CV_CONTACT_SUMMARY ?? "",
   cvAuthorFullName: process.env.CV_AUTHOR_FULL_NAME ?? "",
   cvAuthorFirstName: process.env.CV_AUTHOR_FIRST_NAME ?? "",
   cvAuthorLastName: process.env.CV_AUTHOR_LAST_NAME ?? "",
+  cvDiscipline: process.env.CV_DISCIPLINE ?? "",
+  cvSpecialization: process.env.CV_SPECIALIZATION ?? "",
+  cvKeywords: (process.env.CV_KEYWORDS ?? "").split(",").map(k => k.trim()).filter(Boolean),
+  cvWikidataId: process.env.CV_WIKIDATA_ID ?? "",
+  cvWikidataUrl: process.env.CV_WIKIDATA_URL ?? "",
+  cvUniversityProfileUrl: process.env.CV_UNIVERSITY_PROFILE_URL ?? "",
+  cvLisaThesisUrl: process.env.CV_LISA_THESIS_URL ?? "",
+  cvNasaAdsUrl: process.env.CV_NASA_ADS_URL ?? "",
+  cvInspireHepUrl: process.env.CV_INSPIREHEP_URL ?? "",
+  cvGoogleScholarUrl: process.env.CV_GOOGLE_SCHOLAR_URL ?? "",
+  cvArxivUrl: process.env.CV_ARXIV_URL ?? "",
+  cvCurrentAffiliation: process.env.CV_CURRENT_AFFILIATION ?? "",
+  cvCurrentAffiliationCity: process.env.CV_CURRENT_AFFILIATION_CITY ?? "",
+  cvCurrentRole: process.env.CV_CURRENT_ROLE ?? "",
+  cvCurrentAffiliationStart: process.env.CV_CURRENT_AFFILIATION_START ?? "",
+  cvThesisTitle: process.env.CV_THESIS_TITLE ?? "",
+  cvThesisDefenseDate: process.env.CV_THESIS_DEFENSE_DATE ?? "",
+  cvThesisAcademiaUrl: process.env.CV_THESIS_ACADEMIA_URL ?? "",
   cvGithubUsername: process.env.CV_GITHUB_USERNAME ?? "",
   cvGithubUrl: process.env.CV_GITHUB_URL ?? "",
   githubApiToken: process.env.GITHUB_API_TOKEN ?? "",
@@ -184,15 +269,77 @@ const validateSecurityConfig = () => {
     throw new Error("FRONTEND_BASE_URL is required in production");
   }
 
+  if (!isHttpsUrl(appConfig.frontendBaseUrl)) {
+    throw new Error("FRONTEND_BASE_URL must use https in production");
+  }
+  if (!isHttpsUrl(appConfig.appPublicUrl)) {
+    throw new Error("APP_PUBLIC_URL must use https in production");
+  }
+  if (!isHttpsUrl(appConfig.baseUrl)) {
+    throw new Error("BASE_URL must use https in production");
+  }
+
   const explicitOrigins = appConfig.corsAllowedOrigins.length
     ? appConfig.corsAllowedOrigins
     : [appConfig.corsOrigin].filter(Boolean);
   if (!explicitOrigins.length) {
     throw new Error("CORS_ALLOWED_ORIGINS or CORS_ORIGIN must be configured in production");
   }
+  if (isLocalOrigin(appConfig.frontendBaseUrl)) {
+    throw new Error("FRONTEND_BASE_URL must not point to localhost/loopback in production");
+  }
+  if (explicitOrigins.some((origin) => isLocalOrigin(origin))) {
+    throw new Error("CORS origins must not include localhost/loopback in production");
+  }
+  if (explicitOrigins.some((origin) => !isHttpsUrl(origin))) {
+    throw new Error("CORS origins must use https in production");
+  }
+
+  if (!appConfig.forceHttps) {
+    throw new Error("FORCE_HTTPS must be true in production");
+  }
+  if (!appConfig.enableSecurityHeaders) {
+    throw new Error("ENABLE_SECURITY_HEADERS must be true in production");
+  }
+  if (!appConfig.enableCsrfProtection) {
+    throw new Error("ENABLE_CSRF_PROTECTION must be true in production");
+  }
+  if (!appConfig.trustProxy) {
+    throw new Error("TRUST_PROXY must be true in production");
+  }
+  if (appConfig.resetDebugReturnCode) {
+    throw new Error("RESET_DEBUG_RETURN_CODE must be false in production");
+  }
+  if (isPlaceholderLike(appConfig.redisPassword) || appConfig.redisPassword.length < 20) {
+    throw new Error("REDIS_PASSWORD must be configured with 20+ non-placeholder chars in production");
+  }
+  if (!hasMongoAuthCredentials(appConfig.mongoUri)) {
+    throw new Error("MONGO_URI must include username/password credentials in production");
+  }
 
   if (appConfig.googleClientId && appConfig.googleClientSecret && !appConfig.googleTokenEncryptionSalt) {
     throw new Error("GOOGLE_TOKEN_ENCRYPTION_SALT is required in production when Google OAuth is enabled");
+  }
+  if (
+    appConfig.googleClientId &&
+    appConfig.googleClientSecret &&
+    (isPlaceholderLike(appConfig.googleTokenEncryptionSalt) || appConfig.googleTokenEncryptionSalt.length < 32)
+  ) {
+    throw new Error("GOOGLE_TOKEN_ENCRYPTION_SALT must be 32+ non-placeholder chars in production");
+  }
+  if (
+    appConfig.googleClientId &&
+    appConfig.googleClientSecret &&
+    (isLocalOrigin(appConfig.googleRedirectUri) || isLocalOrigin(appConfig.googleContactsRedirectUri))
+  ) {
+    throw new Error("Google OAuth redirect URIs must not use localhost/loopback in production");
+  }
+  if (
+    appConfig.googleClientId &&
+    appConfig.googleClientSecret &&
+    (!isHttpsUrl(appConfig.googleRedirectUri) || !isHttpsUrl(appConfig.googleContactsRedirectUri))
+  ) {
+    throw new Error("Google OAuth redirect URIs must use https in production");
   }
 };
 

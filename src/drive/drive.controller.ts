@@ -22,7 +22,7 @@ import { createReadStream, existsSync, mkdirSync, promises as fs } from 'fs';
 import { FileItemDto } from 'personal-cloud-shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
-import { resolveStorageDir, resolveStoragePath } from '../common/storage-path';
+import { resolveStorageDir } from '../common/storage-path';
 import { getStorageVolumes, resolveStorageVolume } from '../common/storage-volumes';
 import { getStorageUsage } from '../common/storage-usage';
 import { DriveService } from './drive.service';
@@ -231,10 +231,10 @@ export class DriveController {
     @Res({ passthrough: true }) res: Response
   ) {
     const file = await this.driveService.getDownload(user.userId, id);
-    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
-    await fs.access(filePath);
+    const resolved = await this.driveService.resolveReadableStoragePath(file.storageKey, file.volumeId);
+    await fs.access(resolved.fullPath);
     res.setHeader('Content-Type', file.mimeType);
-    return new StreamableFile(createReadStream(filePath));
+    return new StreamableFile(createReadStream(resolved.fullPath));
   }
 
   @Delete('files/:id')

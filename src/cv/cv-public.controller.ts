@@ -39,6 +39,12 @@ export class CvPublicController {
     return this.cvService.getPublicHelperProfile();
   }
 
+  @Get('cv/latest')
+  @Get('public/cv/latest')
+  async getLatestPublicCv(): Promise<any> {
+    return this.cvService.getLatestPublic();
+  }
+
   @Get('cv/:slug')
   @Get('public/cv/:slug')
   async getPublicBySlug(@Param('slug') slug: string): Promise<any> {

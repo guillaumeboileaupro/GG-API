@@ -45,7 +45,8 @@ const csrfExemptPath = [
   /^\/auth\/forgot\/confirm$/,
   /^\/auth\/google\/callback$/,
   /^\/contacts\/google\/callback$/,
-  /^\/mail\/google\/callback$/
+  /^\/mail\/google\/callback$/,
+  /^\/cv\/linkedin\/callback$/
 ];
 
 export const securityHeadersMiddleware = (_req: Request, res: Response, next: NextFunction): void => {
@@ -74,8 +75,8 @@ export const securityHeadersMiddleware = (_req: Request, res: Response, next: Ne
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com https://www.googleapis.com",
-    "form-action 'self' https://accounts.google.com"
+    "connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com https://www.googleapis.com https://www.linkedin.com https://api.linkedin.com",
+    "form-action 'self' https://accounts.google.com https://www.linkedin.com"
   ].join('; ');
   res.setHeader('Content-Security-Policy', csp);
 
@@ -115,7 +116,7 @@ export const csrfProtectionMiddleware = (req: Request, res: Response, next: Next
   res.cookie(cookieName, csrfCookie, {
     httpOnly: false,
     secure: appConfig.isProd,
-    sameSite: 'lax',
+    sameSite: 'strict',
     maxAge: appConfig.csrfCookieTtlSec * 1000,
     path: '/'
   });
@@ -168,7 +169,7 @@ const resolveRateBucket = (path: string): RateBucket => {
   if (path.startsWith('/auth/login') || path.startsWith('/auth/register') || path.startsWith('/auth/refresh') || path.startsWith('/auth/forgot/')) {
     return 'auth';
   }
-  if (path.startsWith('/auth/google/') || path.startsWith('/contacts/google/')) {
+  if (path.startsWith('/auth/google/') || path.startsWith('/contacts/google/') || path.startsWith('/cv/linkedin/')) {
     return 'oauth';
   }
   if (path.startsWith('/public/contact')) {
