@@ -348,8 +348,8 @@ export class DriveService {
     const defaultVolume = getDefaultStorageVolume();
     const rawVolumeId = file.volumeId ?? undefined;
     const knownVolume = rawVolumeId ? getStorageVolumeById(rawVolumeId) : undefined;
-    const resolvedVolumeId = rawVolumeId ?? defaultVolume.id;
-    const volumeLabel = knownVolume?.label ?? (rawVolumeId || defaultVolume.label);
+    const resolvedVolumeId = knownVolume?.id ?? defaultVolume.id;
+    const volumeLabel = knownVolume?.label ?? defaultVolume.label;
 
     return {
       id: file._id.toString(),
