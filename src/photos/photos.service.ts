@@ -107,9 +107,12 @@ export class PhotosService {
       isDeleted: false,
       description: body.description ?? '',
       locationName: body.locationName ?? '',
+      locationCity: body.locationCity ?? '',
+      locationCountry: body.locationCountry ?? '',
       locationLat: body.locationLat,
       locationLng: body.locationLng,
       locationPlaceId: body.locationPlaceId ?? '',
+      manualKeywords: this.normalizeManualKeywords(body.manualKeywords),
       isFavorite: body.isFavorite ?? false,
       takenAt: body.takenAt ? new Date(body.takenAt) : undefined,
       exif: body.exif,
@@ -256,9 +259,12 @@ export class PhotosService {
 
     if (updates.description !== undefined) photo.description = updates.description;
     if (updates.locationName !== undefined) photo.locationName = updates.locationName;
+    if (updates.locationCity !== undefined) photo.locationCity = updates.locationCity;
+    if (updates.locationCountry !== undefined) photo.locationCountry = updates.locationCountry;
     if (updates.locationLat !== undefined) photo.locationLat = updates.locationLat;
     if (updates.locationLng !== undefined) photo.locationLng = updates.locationLng;
     if (updates.locationPlaceId !== undefined) photo.locationPlaceId = updates.locationPlaceId;
+    if (updates.manualKeywords !== undefined) photo.manualKeywords = this.normalizeManualKeywords(updates.manualKeywords);
     if (updates.isFavorite !== undefined) photo.isFavorite = updates.isFavorite;
 
     const saved = await photo.save();
@@ -283,7 +289,7 @@ export class PhotosService {
       filePath,
       filename: photo.originalName || photo.filename,
       description: photo.description,
-      locationName: photo.locationName,
+      locationName: this.aiLocationText(photo),
       candidateKeywords
     });
 
@@ -464,9 +470,12 @@ export class PhotosService {
       height: photo.height,
       description: photo.description,
       locationName: photo.locationName,
+      locationCity: photo.locationCity,
+      locationCountry: photo.locationCountry,
       locationLat: photo.locationLat ?? undefined,
       locationLng: photo.locationLng ?? undefined,
       locationPlaceId: photo.locationPlaceId,
+      manualKeywords: photo.manualKeywords ?? [],
       isFavorite: photo.isFavorite ?? false,
       aiKeywords: photo.aiKeywords ?? [],
       aiCaption: photo.aiCaption ?? '',
@@ -505,6 +514,22 @@ export class PhotosService {
     ).slice(0, 50);
   }
 
+  private normalizeManualKeywords(keywords?: string[]): string[] {
+    if (!Array.isArray(keywords)) return [];
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    keywords.forEach((keyword) => {
+      if (typeof keyword !== 'string') return;
+      const trimmed = keyword.trim();
+      if (!trimmed) return;
+      const key = this.normalizeKeyword(trimmed);
+      if (key.length < 2 || seen.has(key)) return;
+      seen.add(key);
+      normalized.push(trimmed);
+    });
+    return normalized.slice(0, 30);
+  }
+
   private normalizeKeyword(value: string): string {
     return (value || '')
       .normalize('NFD')
@@ -535,7 +560,10 @@ export class PhotosService {
       photo.originalName || '',
       photo.filename || '',
       photo.description || '',
-      photo.locationName || ''
+      photo.locationName || '',
+      photo.locationCity || '',
+      photo.locationCountry || '',
+      (photo.manualKeywords ?? []).join(' ')
     ].map((value) => this.normalizeKeyword(value));
 
     let total = 0;
@@ -603,7 +631,7 @@ export class PhotosService {
         filePath,
         filename: photo.originalName || photo.filename,
         description: photo.description,
-        locationName: photo.locationName,
+        locationName: this.aiLocationText(photo),
         candidateKeywords: keywords
       });
       photo.aiKeywords = analyzed.keywords;
@@ -627,6 +655,13 @@ export class PhotosService {
       diskLabel: resolved.label,
       storageType: resolved.storageType
     };
+  }
+
+  private aiLocationText(photo: Pick<PhotoDocument, 'locationName' | 'locationCity' | 'locationCountry'>): string {
+    return [photo.locationName || '', photo.locationCity || '', photo.locationCountry || '']
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .join(', ');
   }
 
   private async enqueueThumbnail(filePath: string, thumbnailPath: string) {
