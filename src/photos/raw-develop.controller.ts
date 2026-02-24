@@ -49,8 +49,8 @@ export class RawDevelopController {
     @Body() body: RawRenderDto,
     @Res({ passthrough: true }) res: Response
   ) {
-    const { stream, fallback } = await this.rawService.renderPreview(user.userId, id, body);
-    res.setHeader('Content-Type', fallback ? 'application/octet-stream' : 'image/jpeg');
+    const { stream, fallback, contentType } = await this.rawService.renderPreview(user.userId, id, body);
+    res.setHeader('Content-Type', contentType);
     if (fallback) res.setHeader('X-Raw-Render', 'fallback');
     return new StreamableFile(stream);
   }
@@ -62,9 +62,9 @@ export class RawDevelopController {
     @Body() body: RawExportDto,
     @Res({ passthrough: true }) res: Response
   ) {
-    const { stream, fallback } = await this.rawService.exportJpeg(user.userId, id, body);
-    res.setHeader('Content-Type', fallback ? 'application/octet-stream' : 'image/jpeg');
-    res.setHeader('Content-Disposition', `attachment; filename="raw-${id}.jpg"`);
+    const { stream, fallback, contentType, fileExtension } = await this.rawService.exportJpeg(user.userId, id, body);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="raw-${id}.${fileExtension}"`);
     if (fallback) res.setHeader('X-Raw-Render', 'fallback');
     return new StreamableFile(stream);
   }

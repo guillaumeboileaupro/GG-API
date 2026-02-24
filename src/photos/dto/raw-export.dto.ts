@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsNumber, IsOptional, Max, Min, ValidateNested } from 'class-validator';
+import { IsBoolean, IsNumber, IsOptional, Max, Min, ValidateNested } from 'class-validator';
 import { RawDevelopSettingsDto } from './raw-settings.dto';
 
 export class RawExportDto {
@@ -13,4 +13,8 @@ export class RawExportDto {
   @Max(100)
   @IsOptional()
   quality?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  allowCompression?: boolean;
 }
