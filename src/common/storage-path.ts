@@ -18,5 +18,5 @@ export function resolveThumbnailsDir(volumeId?: string | null): string {
 }
 
 export function resolveThumbnailPath(fileId: string, volumeId?: string | null): string {
-  return join(resolveThumbnailsDir(volumeId), `${fileId}.jpg`);
+  return join(resolveThumbnailsDir(volumeId), `${fileId}.v2.jpg`);
 }

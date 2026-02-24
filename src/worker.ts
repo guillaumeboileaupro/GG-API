@@ -4,6 +4,9 @@ import { dirname } from 'path';
 import sharp from 'sharp';
 import { appConfig } from './common/config';
 
+const THUMBNAIL_MAX_EDGE = 1024;
+const THUMBNAIL_JPEG_QUALITY = 92;
+
 const worker = new Worker(
   'thumbnails',
   async (job) => {
@@ -13,7 +16,11 @@ const worker = new Worker(
     };
 
     await fs.mkdir(dirname(thumbnailPath), { recursive: true });
-    await sharp(filePath).resize({ width: 512 }).jpeg({ quality: 80 }).toFile(thumbnailPath);
+    await sharp(filePath, { limitInputPixels: false })
+      .rotate()
+      .resize({ width: THUMBNAIL_MAX_EDGE, height: THUMBNAIL_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: THUMBNAIL_JPEG_QUALITY, chromaSubsampling: '4:4:4' })
+      .toFile(thumbnailPath);
   },
   {
     connection: {
