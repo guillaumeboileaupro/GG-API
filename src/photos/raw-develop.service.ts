@@ -93,8 +93,12 @@ export class RawDevelopService {
       const buffer = await pipeline.jpeg({ quality: 82 }).toBuffer();
       return { stream: Readable.from(buffer), fallback: false };
     } catch {
-      // Fallback to original file if sharp cannot process RAW
-      return { stream: createReadStream(filePath), fallback: true };
+      try {
+        const thumbnail = await this.photosService.getThumbnailStream(userId, assetId);
+        return { stream: thumbnail, fallback: false };
+      } catch {
+        throw new BadRequestException('RAW preview unavailable for this file');
+      }
     }
   }
 
@@ -189,13 +193,36 @@ export class RawDevelopService {
 
   private applyAdjustments(image: sharp.Sharp, settings: RawDevelopSettings): sharp.Sharp {
     const exposure = clamp(1 + settings.exposure * 0.12, 0.2, 3.0);
-    const saturation = clamp(1 + (settings.saturation + settings.vibrance * 0.6) / 100, 0, 3.0);
+    const profileSaturationBias = settings.profile === 'landscape' ? 12 : settings.profile === 'portrait' ? -8 : 0;
+    const saturation = clamp(1 + (settings.saturation + settings.vibrance * 0.6 + profileSaturationBias) / 100, 0, 3.0);
     const contrast = clamp(settings.contrast, -100, 100);
     const contrastFactor = (259 * (contrast + 255)) / (255 * (259 - contrast));
+    const highlights = clamp(settings.highlights, -100, 100);
+    const shadows = clamp(settings.shadows, -100, 100);
+    const whites = clamp(settings.whites, -100, 100);
+    const blacks = clamp(settings.blacks, -100, 100);
 
-    let pipeline = image.modulate({ brightness: exposure, saturation });
+    const brightness =
+      settings.profile === 'portrait'
+        ? clamp(exposure * 1.02, 0.2, 3.0)
+        : settings.profile === 'landscape'
+          ? clamp(exposure * 0.99, 0.2, 3.0)
+          : exposure;
+
+    let pipeline = image.modulate({ brightness, saturation });
     if (contrast !== 0) {
       pipeline = pipeline.linear(contrastFactor, -(128 * contrastFactor) + 128);
+    }
+
+    if (Math.abs(highlights) > 0.5 || Math.abs(shadows) > 0.5) {
+      const gamma = clamp(1 - shadows / 260 + highlights / 260, 0.65, 1.65);
+      pipeline = pipeline.gamma(gamma);
+    }
+
+    if (Math.abs(whites) > 0.5 || Math.abs(blacks) > 0.5) {
+      const gain = clamp(1 + (whites - blacks) / 260, 0.65, 1.9);
+      const offset = clamp((whites + blacks) * 0.55, -90, 90);
+      pipeline = pipeline.linear(gain, offset);
     }
 
     if (settings.sharpening > 0) {
