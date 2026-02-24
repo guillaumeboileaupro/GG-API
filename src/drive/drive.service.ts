@@ -8,6 +8,7 @@ import { FileItem, FileDocument } from './schemas/file.schema';
 import { PhotosService } from '../photos/photos.service';
 import { getDefaultStorageVolume, getStorageVolumeById, resolveStorageVolume } from '../common/storage-volumes';
 import { resolveStorageDir, resolveStoragePath } from '../common/storage-path';
+import { getStorageRedundancyFallbackVolumes } from '../common/storage-redundancy';
 
 @Injectable()
 export class DriveService {
@@ -34,6 +35,11 @@ export class DriveService {
     ownerId: string,
     data: { folderId?: string; name: string; mimeType: string; size: number; storageKey: string; volumeId?: string }
   ): Promise<FileItemDto> {
+    const volume = resolveStorageVolume(data.volumeId);
+    if (data.storageKey) {
+      await this.replicateStorageKeyAcrossMirrors(data.storageKey, volume.id);
+    }
+
     const created = new this.fileModel({
       ownerId: new Types.ObjectId(ownerId),
       folderId: data.folderId ? new Types.ObjectId(data.folderId) : undefined,
@@ -42,7 +48,7 @@ export class DriveService {
       mimeType: data.mimeType,
       size: data.size,
       storageKey: data.storageKey,
-      volumeId: data.volumeId
+      volumeId: volume.id
     });
     const saved = await created.save();
     return this.toDto(saved);
@@ -210,6 +216,7 @@ export class DriveService {
     const targetPath = resolveStoragePath(file.storageKey, targetVolume.id);
     await fs.mkdir(resolveStorageDir('files', targetVolume.id), { recursive: true });
     await this.moveOnDisk(sourcePath, targetPath);
+    await this.replicateStorageKeyAcrossMirrors(file.storageKey, targetVolume.id);
 
     file.volumeId = targetVolume.id;
     const saved = await file.save();
@@ -242,6 +249,25 @@ export class DriveService {
     if (!file) throw new NotFoundException('File not found');
     if (!file.storageKey) throw new BadRequestException('Missing storage key');
     return file;
+  }
+
+  async resolveReadableStoragePath(
+    storageKey: string,
+    volumeId?: string | null
+  ): Promise<{ fullPath: string; volumeId: string }> {
+    const baseVolume = resolveStorageVolume(volumeId);
+    const candidates = [baseVolume.id, ...getStorageRedundancyFallbackVolumes(baseVolume.id)];
+    for (const candidateVolumeId of candidates) {
+      const candidatePath = resolveStoragePath(storageKey, candidateVolumeId);
+      try {
+        const stats = await fs.stat(candidatePath);
+        if (!stats.isFile()) continue;
+        return { fullPath: candidatePath, volumeId: candidateVolumeId };
+      } catch {
+        continue;
+      }
+    }
+    throw new NotFoundException('File not found on any redundant volume');
   }
 
   async findOwnedById(ownerId: string, fileId: string): Promise<FileDocument> {
@@ -331,6 +357,26 @@ export class DriveService {
       parentId: file.folderId?.toString(),
       type: file.mimeType
     } as FileItemDto;
+  }
+
+  private async replicateStorageKeyAcrossMirrors(storageKey: string, sourceVolumeId: string): Promise<void> {
+    const mirrorVolumeIds = getStorageRedundancyFallbackVolumes(sourceVolumeId);
+    if (!mirrorVolumeIds.length) return;
+
+    const sourcePath = resolveStoragePath(storageKey, sourceVolumeId);
+    let sourceStats;
+    try {
+      sourceStats = await fs.stat(sourcePath);
+    } catch {
+      throw new NotFoundException(`Source file missing on volume ${sourceVolumeId}`);
+    }
+    if (!sourceStats.isFile()) return;
+
+    for (const mirrorVolumeId of mirrorVolumeIds) {
+      const targetPath = resolveStoragePath(storageKey, mirrorVolumeId);
+      await fs.mkdir(dirname(targetPath), { recursive: true });
+      await fs.copyFile(sourcePath, targetPath);
+    }
   }
 
   private async moveOnDisk(sourcePath: string, targetPath: string) {

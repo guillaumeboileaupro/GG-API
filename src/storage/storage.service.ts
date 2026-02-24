@@ -7,6 +7,7 @@ import { FileItem, FileDocument } from '../drive/schemas/file.schema';
 import { Photo, PhotoDocument } from '../photos/schemas/photo.schema';
 import { getDefaultStorageVolume, getStorageVolumeById } from '../common/storage-volumes';
 import { resolveStoragePath } from '../common/storage-path';
+import { getStorageRedundancyFallbackVolumes, getStorageRedundancyWriteVolumes } from '../common/storage-redundancy';
 
 export type StorageEntryDto = {
   name: string;
@@ -80,18 +81,86 @@ export class StorageService {
     return normalized ? `${safeOwner}/${normalized}` : safeOwner;
   }
 
-  async listEntries(ownerId: string, volumeId: string, path?: string | null): Promise<StorageEntryDto[]> {
-    const { volume, normalized, fullPath } = this.resolveSafePath(ownerId, volumeId, path);
-    let entries: Dirent[];
+  private getWriteVolumeIds(volumeId: string): string[] {
+    return getStorageRedundancyWriteVolumes(volumeId);
+  }
+
+  private getFallbackVolumeIds(volumeId: string): string[] {
+    return getStorageRedundancyFallbackVolumes(volumeId);
+  }
+
+  private async copyPathAcrossVolumes(
+    ownerId: string,
+    sourceVolumeId: string,
+    sourcePath: string,
+    targetVolumeId: string,
+    targetPath: string
+  ): Promise<void> {
+    const source = this.resolveSafePath(ownerId, sourceVolumeId, sourcePath).fullPath;
+    const target = this.resolveSafePath(ownerId, targetVolumeId, targetPath).fullPath;
+    const sourceStats = await fs.lstat(source);
+    if (sourceStats.isSymbolicLink()) {
+      throw new BadRequestException('Symbolic links are not allowed');
+    }
+
+    await fs.rm(target, { recursive: true, force: true }).catch(() => undefined);
+    await fs.mkdir(dirname(target), { recursive: true });
+    if (sourceStats.isDirectory()) {
+      await fs.cp(source, target, { recursive: true, force: true });
+      return;
+    }
+    if (sourceStats.isFile()) {
+      await fs.copyFile(source, target);
+      return;
+    }
+    throw new BadRequestException('Unsupported path type');
+  }
+
+  private async removePathIfExists(ownerId: string, volumeId: string, path: string): Promise<void> {
+    const targetPath = this.resolveSafePath(ownerId, volumeId, path).fullPath;
+    let stats;
     try {
-      entries = await fs.readdir(fullPath, { withFileTypes: true });
-    } catch {
-      if (!normalized) {
-        await fs.mkdir(fullPath, { recursive: true });
-        entries = await fs.readdir(fullPath, { withFileTypes: true });
-      } else {
-      throw new NotFoundException('Folder not found');
+      stats = await fs.lstat(targetPath);
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException;
+      if (err.code === 'ENOENT') return;
+      throw error;
+    }
+
+    if (stats.isSymbolicLink()) {
+      throw new BadRequestException('Symbolic links are not allowed');
+    }
+    if (stats.isDirectory()) {
+      await fs.rm(targetPath, { recursive: true, force: false });
+      return;
+    }
+    await fs.unlink(targetPath);
+  }
+
+  async listEntries(ownerId: string, volumeId: string, path?: string | null): Promise<StorageEntryDto[]> {
+    const requested = this.resolveSafePath(ownerId, volumeId, path);
+    const { volume, normalized } = requested;
+    const candidateVolumeIds = [volume.id, ...this.getFallbackVolumeIds(volume.id)];
+
+    let entries: Dirent[] | null = null;
+    let effectiveVolumeId = volume.id;
+    for (const candidateVolumeId of candidateVolumeIds) {
+      const candidate = this.resolveSafePath(ownerId, candidateVolumeId, path);
+      try {
+        entries = await fs.readdir(candidate.fullPath, { withFileTypes: true });
+        effectiveVolumeId = candidate.volume.id;
+        break;
+      } catch {
+        if (!normalized && candidate.volume.id === volume.id) {
+          await fs.mkdir(candidate.fullPath, { recursive: true });
+          entries = await fs.readdir(candidate.fullPath, { withFileTypes: true });
+          effectiveVolumeId = candidate.volume.id;
+          break;
+        }
       }
+    }
+    if (!entries) {
+      throw new NotFoundException('Folder not found');
     }
 
     const items: StorageEntryDto[] = [];
@@ -106,7 +175,7 @@ export class StorageService {
       let updatedAt: string | undefined;
       if (entry.isFile()) {
         try {
-          const stats = await fs.stat(resolveStoragePath(internalStorageKey, volume.id));
+          const stats = await fs.stat(resolveStoragePath(internalStorageKey, effectiveVolumeId));
           size = stats.size;
           updatedAt = stats.mtime?.toISOString();
         } catch {
@@ -187,19 +256,25 @@ export class StorageService {
       throw new BadRequestException('path is required');
     }
 
-    const { fullPath } = this.resolveSafePath(ownerId, volumeId, normalized);
-    let existingStats;
-    try {
-      existingStats = await fs.stat(fullPath);
-    } catch {
-      existingStats = null;
+    const writeVolumeIds = this.getWriteVolumeIds(volumeId);
+    for (const writeVolumeId of writeVolumeIds) {
+      const { fullPath } = this.resolveSafePath(ownerId, writeVolumeId, normalized);
+      let existingStats;
+      try {
+        existingStats = await fs.stat(fullPath);
+      } catch {
+        existingStats = null;
+      }
+
+      if (existingStats?.isFile()) {
+        throw new ConflictException('A file already exists at this path');
+      }
     }
 
-    if (existingStats?.isFile()) {
-      throw new ConflictException('A file already exists at this path');
+    for (const writeVolumeId of writeVolumeIds) {
+      const { fullPath } = this.resolveSafePath(ownerId, writeVolumeId, normalized);
+      await fs.mkdir(fullPath, { recursive: true });
     }
-
-    await fs.mkdir(fullPath, { recursive: true });
     return { ok: true, path: normalized };
   }
 
@@ -213,6 +288,8 @@ export class StorageService {
       throw new BadRequestException('files are required');
     }
 
+    const writeVolumeIds = this.getWriteVolumeIds(volumeId);
+    const mirrorVolumeIds = writeVolumeIds.filter((id) => id !== volumeId);
     const destination = this.resolveSafePath(ownerId, volumeId, path || '');
     let destinationStats;
     try {
@@ -239,6 +316,13 @@ export class StorageService {
       await fs.mkdir(targetDir.fullPath, { recursive: true });
       const targetPath = await this.resolveUniqueTargetPath(targetDir.fullPath, safeBaseName);
       const writtenSize = await this.persistUploadedFile(file, targetPath);
+
+      for (const mirrorVolumeId of mirrorVolumeIds) {
+        const mirrorTargetDir = this.resolveSafePath(ownerId, mirrorVolumeId, targetDirPath);
+        await fs.mkdir(mirrorTargetDir.fullPath, { recursive: true });
+        const mirrorTargetPath = resolve(mirrorTargetDir.fullPath, basename(targetPath));
+        await fs.copyFile(targetPath, mirrorTargetPath);
+      }
 
       const relativeSavedPath = targetDir.normalized
         ? `${targetDir.normalized}/${basename(targetPath)}`
@@ -275,6 +359,11 @@ export class StorageService {
       await fs.rm(fullPath, { recursive: true, force: false });
     } else {
       await fs.unlink(fullPath);
+    }
+
+    const mirrorVolumeIds = this.getWriteVolumeIds(volumeId).filter((id) => id !== volumeId);
+    for (const mirrorVolumeId of mirrorVolumeIds) {
+      await this.removePathIfExists(ownerId, mirrorVolumeId, normalized);
     }
 
     return { ok: true, path: normalized };
@@ -331,6 +420,12 @@ export class StorageService {
       } else {
         await fs.unlink(from);
       }
+    }
+
+    const mirrorVolumeIds = this.getWriteVolumeIds(volumeId).filter((id) => id !== volumeId);
+    for (const mirrorVolumeId of mirrorVolumeIds) {
+      await this.copyPathAcrossVolumes(ownerId, volumeId, normalizedTo, mirrorVolumeId, normalizedTo);
+      await this.removePathIfExists(ownerId, mirrorVolumeId, normalizedFrom);
     }
 
     return { ok: true, path: normalizedTo };
@@ -412,24 +507,37 @@ export class StorageService {
     volumeId: string,
     path: string
   ): Promise<{ fullPath: string; mimeType: string; filename: string }> {
-    const { normalized, fullPath } = this.resolveSafePath(ownerId, volumeId, path);
+    const requested = this.resolveSafePath(ownerId, volumeId, path);
+    const { normalized } = requested;
     if (!normalized) {
       throw new BadRequestException('path is required');
     }
-    let stats;
-    try {
-      stats = await fs.stat(fullPath);
-    } catch {
-      throw new NotFoundException('File not found');
+
+    const candidateVolumeIds = [requested.volume.id, ...this.getFallbackVolumeIds(requested.volume.id)];
+    for (const candidateVolumeId of candidateVolumeIds) {
+      const candidate = this.resolveSafePath(ownerId, candidateVolumeId, path);
+      try {
+        const stats = await fs.stat(candidate.fullPath);
+        if (!stats.isFile()) {
+          throw new BadRequestException('Not a file');
+        }
+        return {
+          fullPath: candidate.fullPath,
+          mimeType: this.guessMimeType(basename(normalized)),
+          filename: basename(normalized)
+        };
+      } catch (error) {
+        const err = error as NodeJS.ErrnoException;
+        if (error instanceof BadRequestException) {
+          throw error;
+        }
+        if (err.code !== 'ENOENT') {
+          throw error;
+        }
+      }
     }
-    if (!stats.isFile()) {
-      throw new BadRequestException('Not a file');
-    }
-    return {
-      fullPath,
-      mimeType: this.guessMimeType(basename(normalized)),
-      filename: basename(normalized)
-    };
+
+    throw new NotFoundException('File not found');
   }
 
   private guessMimeType(name: string): string {

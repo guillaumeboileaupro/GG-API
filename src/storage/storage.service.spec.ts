@@ -76,3 +76,96 @@ describe('StorageService owner scope', () => {
     await expect(fs.access(intruderPath)).rejects.toBeDefined();
   });
 });
+
+describe('StorageService redundancy fallback', () => {
+  let tempRoot: string;
+  let service: StorageService;
+  let previousStorageVolumes: string | undefined;
+  let previousRedundancyEnabled: string | undefined;
+  let previousRedundancyPrimary: string | undefined;
+  let previousRedundancyMirrors: string | undefined;
+  const userA = '507f1f77bcf86cd799439011';
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(join(tmpdir(), 'pc-storage-red-'));
+    previousStorageVolumes = process.env.STORAGE_VOLUMES;
+    previousRedundancyEnabled = process.env.STORAGE_REDUNDANCY_ENABLED;
+    previousRedundancyPrimary = process.env.STORAGE_REDUNDANCY_PRIMARY_VOLUME;
+    previousRedundancyMirrors = process.env.STORAGE_REDUNDANCY_MIRROR_VOLUMES;
+
+    process.env.STORAGE_VOLUMES = JSON.stringify([
+      {
+        id: 'disk1',
+        label: 'Disk 1',
+        mountPath: join(tempRoot, 'disk1'),
+        isDefault: true,
+        storageType: 'nas'
+      },
+      {
+        id: 'disk2',
+        label: 'Disk 2',
+        mountPath: join(tempRoot, 'disk2'),
+        isDefault: false,
+        storageType: 'nas'
+      }
+    ]);
+    process.env.STORAGE_REDUNDANCY_ENABLED = 'true';
+    process.env.STORAGE_REDUNDANCY_PRIMARY_VOLUME = 'disk1';
+    process.env.STORAGE_REDUNDANCY_MIRROR_VOLUMES = 'disk2';
+    resetStorageVolumesCache();
+
+    const fileModel = {
+      find: jest.fn(() => query([]))
+    };
+    const photoModel = {
+      find: jest.fn(() => query([]))
+    };
+    service = new StorageService(fileModel as any, photoModel as any);
+  });
+
+  afterEach(async () => {
+    if (previousStorageVolumes === undefined) {
+      delete process.env.STORAGE_VOLUMES;
+    } else {
+      process.env.STORAGE_VOLUMES = previousStorageVolumes;
+    }
+    if (previousRedundancyEnabled === undefined) {
+      delete process.env.STORAGE_REDUNDANCY_ENABLED;
+    } else {
+      process.env.STORAGE_REDUNDANCY_ENABLED = previousRedundancyEnabled;
+    }
+    if (previousRedundancyPrimary === undefined) {
+      delete process.env.STORAGE_REDUNDANCY_PRIMARY_VOLUME;
+    } else {
+      process.env.STORAGE_REDUNDANCY_PRIMARY_VOLUME = previousRedundancyPrimary;
+    }
+    if (previousRedundancyMirrors === undefined) {
+      delete process.env.STORAGE_REDUNDANCY_MIRROR_VOLUMES;
+    } else {
+      process.env.STORAGE_REDUNDANCY_MIRROR_VOLUMES = previousRedundancyMirrors;
+    }
+    resetStorageVolumesCache();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it('writes uploads to mirror volume and can read from mirror when primary is missing', async () => {
+    await service.createFolder(userA, 'disk1', '', 'docs');
+    await service.uploadFiles(userA, 'disk1', 'docs', [
+      {
+        originalname: 'report.txt',
+        mimetype: 'text/plain',
+        size: 5,
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const primaryPath = join(tempRoot, 'disk1', userA, 'docs', 'report.txt');
+    const mirrorPath = join(tempRoot, 'disk2', userA, 'docs', 'report.txt');
+    await expect(fs.access(primaryPath)).resolves.toBeUndefined();
+    await expect(fs.access(mirrorPath)).resolves.toBeUndefined();
+
+    await fs.unlink(primaryPath);
+    const opened = await service.openFile(userA, 'disk1', 'docs/report.txt');
+    expect(opened.fullPath).toBe(mirrorPath);
+  });
+});

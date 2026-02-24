@@ -22,6 +22,7 @@ FROM node:20-slim AS runtime
 WORKDIR /workspace/personal-cloud-api
 
 ENV NODE_ENV=production
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends bash docker.io docker-compose iproute2 procps \
@@ -30,7 +31,9 @@ RUN apt-get update \
 COPY --from=build /workspace/personal-cloud-shared/package.json /workspace/personal-cloud-shared/package.json
 COPY --from=build /workspace/personal-cloud-shared/dist /workspace/personal-cloud-shared/dist
 COPY personal-cloud-api/package*.json ./
-RUN if [ -f package-lock.json ]; then npm ci --omit=dev --ignore-scripts; else npm install --omit=dev --ignore-scripts; fi
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev --ignore-scripts; else npm install --omit=dev --ignore-scripts; fi \
+  && npx playwright install --with-deps chromium \
+  && chmod -R a+rX /ms-playwright
 
 COPY --from=build /workspace/personal-cloud-api/dist ./dist
 

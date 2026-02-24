@@ -119,9 +119,10 @@ export class PhotosService {
 
     const saved = await created.save();
 
-    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
-    const thumbnailPath = resolveThumbnailPath(file._id.toString(), file.volumeId);
-    const thumbnailsDir = resolveThumbnailsDir(file.volumeId);
+    const readable = await this.driveService.resolveReadableStoragePath(file.storageKey, file.volumeId);
+    const filePath = readable.fullPath;
+    const thumbnailPath = resolveThumbnailPath(file._id.toString(), readable.volumeId);
+    const thumbnailsDir = resolveThumbnailsDir(readable.volumeId);
     if (!existsSync(thumbnailsDir)) {
       mkdirSync(thumbnailsDir, { recursive: true });
     }
@@ -275,7 +276,7 @@ export class PhotosService {
   ): Promise<PhotoAiAnalyzeResponse> {
     const photo = await this.findOwned(ownerId, photoId);
     const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
-    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
+    const { fullPath: filePath } = await this.driveService.resolveReadableStoragePath(file.storageKey, file.volumeId);
     await fs.access(filePath);
 
     const analyzed = await this.photoAiService.analyze({
@@ -423,24 +424,24 @@ export class PhotosService {
   ): Promise<{ stream: Readable; mimeType: string }> {
     const photo = await this.findOwned(ownerId, photoId);
     const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
-    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
-    await fs.access(filePath);
-    return { stream: createReadStream(filePath), mimeType: file.mimeType };
+    const readable = await this.driveService.resolveReadableStoragePath(file.storageKey, file.volumeId);
+    await fs.access(readable.fullPath);
+    return { stream: createReadStream(readable.fullPath), mimeType: file.mimeType };
   }
 
   async getThumbnailStream(ownerId: string, photoId: string): Promise<Readable> {
     const photo = await this.findOwned(ownerId, photoId);
     const file = await this.driveService.findOwnedById(ownerId, photo.fileId.toString());
-    const thumbnailPath = resolveThumbnailPath(photo.fileId.toString(), file.volumeId);
+    const readable = await this.driveService.resolveReadableStoragePath(file.storageKey, file.volumeId);
+    const thumbnailPath = resolveThumbnailPath(photo.fileId.toString(), readable.volumeId);
     try {
       await fs.access(thumbnailPath);
     } catch {
-      const filePath = resolveStoragePath(file.storageKey, file.volumeId);
-      const thumbnailsDir = resolveThumbnailsDir(file.volumeId);
+      const thumbnailsDir = resolveThumbnailsDir(readable.volumeId);
       if (!existsSync(thumbnailsDir)) {
         mkdirSync(thumbnailsDir, { recursive: true });
       }
-      await this.generateThumbnail(filePath, thumbnailPath);
+      await this.generateThumbnail(readable.fullPath, thumbnailPath);
     }
     return createReadStream(thumbnailPath);
   }
@@ -595,8 +596,8 @@ export class PhotosService {
     file: FileDocument,
     keywords: string[]
   ): Promise<boolean> {
-    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
     try {
+      const { fullPath: filePath } = await this.driveService.resolveReadableStoragePath(file.storageKey, file.volumeId);
       await fs.access(filePath);
       const analyzed = await this.photoAiService.analyze({
         filePath,

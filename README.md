@@ -14,11 +14,7 @@ npm install
 
 ## Configuration
 
-```bash
-cp .env.example .env
-```
-
-Modifiez les valeurs dans `.env` si besoin.
+Créez `.env` (non versionné), puis renseignez les variables nécessaires.
 
 ## Demarrage
 

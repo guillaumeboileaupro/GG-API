@@ -2,12 +2,15 @@ import {
   BadRequestException,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException
 } from '@nestjs/common';
+import { createHash, createHmac, randomBytes } from 'crypto';
 import { InjectModel } from '@nestjs/mongoose';
 import { Express } from 'express';
 import { Model, Types } from 'mongoose';
 import { appConfig } from '../common/config';
+import { EphemeralStateService } from '../common/ephemeral-state.service';
 import { UsersService } from '../users/users.service';
 import {
   createEmptyCvProfile,
@@ -47,6 +50,13 @@ const GITHUB_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const HAL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const THESIS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const CV_HELPER_MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const CV_PROFILE_FETCH_TIMEOUT_MS = 12_000;
+const CV_PROFILE_FETCH_MAX_HTML_BYTES = 2 * 1024 * 1024;
+const CV_PROFILE_BROWSER_WAIT_MS = 1_200;
+const CV_PROFILE_BROWSER_NAV_TIMEOUT_MS = 30_000;
+const CV_PROFILE_BROWSER_FALLBACK_ENABLED = ['1', 'true', 'yes', 'on'].includes(
+  String(process.env.CV_PROFILE_BROWSER_FETCH || '').toLowerCase()
+);
 
 type ZipLib = {
   unzipSync: (buffer: Uint8Array) => Record<string, Uint8Array>;
@@ -138,6 +148,15 @@ type CvExternalLinks = {
   researchGateUrl?: string;
   orcidUrl?: string;
   githubUrl?: string;
+  halUrl?: string;
+  thesesUrl?: string;
+  wikidataUrl?: string;
+  universityProfileUrl?: string;
+  lisaThesisUrl?: string;
+  nasaAdsUrl?: string;
+  inspireHepUrl?: string;
+  googleScholarUrl?: string;
+  arxivUrl?: string;
 };
 
 type PublicCvGithubProfile = {
@@ -221,13 +240,40 @@ type PublicCvThesisResponse = {
   theses: PublicCvThesisItem[];
 };
 
+type ParsedLinkedinFromUrl = {
+  fullName?: string;
+  headline?: string;
+  affiliation?: string;
+  bio?: string;
+  experiences: CvExperienceInputDto[];
+  education: CvEducationInputDto[];
+  skills: CvSkillInputDto[];
+};
+
+type ParsedResearchGateFromUrl = {
+  fullName?: string;
+  headline?: string;
+  affiliation?: string;
+  bio?: string;
+  publications: CvPublicationInputDto[];
+  projects: CvPublicationInputDto[];
+};
+
 type CachedEntry<T> = {
   expiresAt: number;
   data: T;
 };
 
+type LinkedinOauthFlowState = {
+  ownerId: string;
+  codeVerifier: string;
+  issuedAt: number;
+};
+
 @Injectable()
 export class CvService {
+  private readonly logger = new Logger(CvService.name);
+  private readonly linkedinOauthStatePrefix = 'oauth:cv:linkedin:state:';
   private readonly orcidRecordCache = new Map<string, CachedEntry<any>>();
   private readonly orcidWorksCache = new Map<string, CachedEntry<PublicOrcidWorksResponse>>();
   private readonly orcidProfileCache = new Map<string, CachedEntry<PublicOrcidProfileResponse>>();
@@ -248,7 +294,8 @@ export class CvService {
     @InjectModel(CvEducation.name) private readonly cvEducationModel: Model<CvEducationDocument>,
     @InjectModel(CvPublication.name) private readonly cvPublicationModel: Model<CvPublicationDocument>,
     @InjectModel(CvSkill.name) private readonly cvSkillModel: Model<CvSkillDocument>,
-    private readonly usersService: UsersService
+    private readonly usersService: UsersService,
+    private readonly stateStore: EphemeralStateService
   ) {}
 
   async listLegacy(userId: string): Promise<any[]> {
@@ -341,6 +388,63 @@ export class CvService {
     return this.toDto(refreshed, false);
   }
 
+  async createLinkedinAuthUrl(userId: string): Promise<string> {
+    this.assertLinkedinOauthConfigured();
+
+    const state = this.createLinkedinOauthState(userId);
+    const authUrl = new URL('https://www.linkedin.com/oauth/v2/authorization');
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', appConfig.linkedinClientId);
+    authUrl.searchParams.set('redirect_uri', appConfig.linkedinRedirectUri);
+    authUrl.searchParams.set('scope', appConfig.linkedinScopes.join(' '));
+    authUrl.searchParams.set('state', state.state);
+
+    if (appConfig.oauthPkceRequired) {
+      authUrl.searchParams.set('code_challenge', this.createPkceChallenge(state.codeVerifier));
+      authUrl.searchParams.set('code_challenge_method', 'S256');
+    }
+
+    await this.stateStore.setJson(
+      this.linkedinOauthStateKey(state.state),
+      { ownerId: userId, codeVerifier: state.codeVerifier, issuedAt: Date.now() },
+      appConfig.oauthStateTtlMs
+    );
+    return authUrl.toString();
+  }
+
+  async handleLinkedinCallback(code: string, state: string): Promise<{
+    ownerId: string;
+    imported: true;
+    fullName?: string;
+    email?: string;
+    linkedinUrl?: string;
+  }> {
+    this.assertLinkedinOauthConfigured();
+    const flow = await this.consumeLinkedinOauthState(state);
+    const token = await this.exchangeLinkedinCodeForToken(code, flow.codeVerifier);
+    const profile = await this.fetchLinkedinOauthProfile(token.accessToken);
+
+    const payload: ImportLinkedinDto = {
+      linkedinUrl: profile.linkedinUrl || undefined,
+      fullName: profile.fullName || undefined,
+      headline: profile.headline || undefined,
+      email: profile.email || undefined
+    };
+
+    if (!payload.linkedinUrl && !payload.fullName && !payload.headline && !payload.email) {
+      throw new BadRequestException('LinkedIn OAuth returned no usable profile fields');
+    }
+
+    await this.importLinkedin(flow.ownerId, payload);
+    return {
+      ownerId: flow.ownerId,
+      imported: true,
+      fullName: payload.fullName,
+      email: payload.email,
+      linkedinUrl: payload.linkedinUrl
+    };
+  }
+
   async importOrcid(userId: string, payload: ImportOrcidDto): Promise<any> {
     const profile = await this.ensureProfile(userId);
     const orcidId = this.normalizeOrcidId(payload.orcidId || profile.links.orcidId || '');
@@ -369,24 +473,62 @@ export class CvService {
 
   async importLinkedin(userId: string, payload: ImportLinkedinDto): Promise<any> {
     const profile = await this.ensureProfile(userId);
+    let linkedinUrl = profile.links.linkedinUrl || '';
+    let extracted: ParsedLinkedinFromUrl | null = null;
+    let fetchError: unknown = null;
 
     if (payload.linkedinUrl !== undefined) {
-      profile.links.linkedinUrl = this.trimOrEmpty(payload.linkedinUrl);
-      profile.sourceSettings.linkedin = Boolean(profile.links.linkedinUrl);
+      linkedinUrl = this.normalizeLinkedinUrl(payload.linkedinUrl);
+      profile.links.linkedinUrl = linkedinUrl;
+      profile.sourceSettings.linkedin = Boolean(linkedinUrl);
     }
 
-    this.applyProfileField(profile, 'headline', payload.headline, 'linkedin');
-    this.applyProfileField(profile, 'affiliation', payload.affiliation, 'linkedin');
+    if (linkedinUrl) {
+      try {
+        extracted = await this.fetchLinkedinPublicProfile(linkedinUrl);
+      } catch (error) {
+        fetchError = error;
+        extracted = this.inferLinkedinProfileFromUrl(linkedinUrl);
+      }
+      if (!this.hasMeaningfulLinkedinData(extracted)) {
+        extracted = this.inferLinkedinProfileFromUrl(linkedinUrl);
+      }
+      if (fetchError && !this.hasMeaningfulLinkedinData(extracted)) {
+        this.logger.warn(`LinkedIn URL fetch blocked/unavailable for ${linkedinUrl}; keeping URL without parsed fields.`);
+      }
+      this.applyProfileField(profile, 'fullName', extracted.fullName, 'linkedin', true);
+      this.applyProfileField(profile, 'headline', extracted.headline, 'linkedin', true);
+      this.applyProfileField(profile, 'affiliation', extracted.affiliation, 'linkedin', true);
+      this.applyProfileField(profile, 'bio', extracted.bio, 'linkedin', true);
+    }
+
+    this.applyProfileField(profile, 'fullName', payload.fullName, 'linkedin', true);
+    this.applyProfileField(profile, 'headline', payload.headline, 'linkedin', true);
+    this.applyProfileField(profile, 'affiliation', payload.affiliation, 'linkedin', true);
+    const email = this.trimOrEmpty(payload.email || '');
+    if (email && this.isLikelyEmailAddress(email)) {
+      profile.links.email = email;
+    }
     await profile.save();
 
-    if (payload.experiences?.length) {
-      await this.mergeExperiences(userId, payload.experiences, 'linkedin');
+    const experiences = [...(extracted?.experiences || []), ...(payload.experiences || [])];
+    const education = [...(extracted?.education || []), ...(payload.education || [])];
+    const skills = [...(extracted?.skills || []), ...(payload.skills || [])];
+    if (extracted && (experiences.length || education.length || skills.length)) {
+      await this.purgeSourceCollections(userId, 'linkedin', {
+        experiences: true,
+        education: true,
+        skills: true
+      });
     }
-    if (payload.education?.length) {
-      await this.mergeEducation(userId, payload.education, 'linkedin');
+    if (experiences.length) {
+      await this.mergeExperiences(userId, experiences, 'linkedin');
     }
-    if (payload.skills?.length) {
-      await this.mergeSkills(userId, payload.skills, 'linkedin');
+    if (education.length) {
+      await this.mergeEducation(userId, education, 'linkedin');
+    }
+    if (skills.length) {
+      await this.mergeSkills(userId, skills, 'linkedin');
     }
 
     return this.getMe(userId);
@@ -394,19 +536,47 @@ export class CvService {
 
   async importResearchGate(userId: string, payload: ImportResearchGateDto): Promise<any> {
     const profile = await this.ensureProfile(userId);
+    let researchGateUrl = profile.links.researchGateUrl || '';
+    let extracted: ParsedResearchGateFromUrl | null = null;
+    let fetchError: unknown = null;
 
     if (payload.researchGateUrl !== undefined) {
-      profile.links.researchGateUrl = this.trimOrEmpty(payload.researchGateUrl);
-      profile.sourceSettings.researchgate = Boolean(profile.links.researchGateUrl);
-      await profile.save();
+      researchGateUrl = this.normalizeResearchGateUrl(payload.researchGateUrl);
+      profile.links.researchGateUrl = researchGateUrl;
+      profile.sourceSettings.researchgate = Boolean(researchGateUrl);
     }
 
-    if (payload.publications?.length) {
-      await this.mergePublications(userId, payload.publications, 'rg');
+    if (researchGateUrl) {
+      try {
+        extracted = await this.fetchResearchGatePublicProfile(researchGateUrl);
+      } catch (error) {
+        fetchError = error;
+        extracted = this.inferResearchGateProfileFromUrl(researchGateUrl);
+      }
+      if (!this.hasMeaningfulResearchGateData(extracted)) {
+        extracted = this.inferResearchGateProfileFromUrl(researchGateUrl);
+      }
+      if (fetchError && !this.hasMeaningfulResearchGateData(extracted)) {
+        this.logger.warn(`ResearchGate URL fetch blocked/unavailable for ${researchGateUrl}; keeping URL without parsed fields.`);
+      }
+      this.applyProfileField(profile, 'fullName', extracted.fullName, 'rg', true);
+      this.applyProfileField(profile, 'headline', extracted.headline, 'rg', true);
+      this.applyProfileField(profile, 'affiliation', extracted.affiliation, 'rg', true);
+      this.applyProfileField(profile, 'bio', extracted.bio, 'rg', true);
+    }
+    await profile.save();
+
+    const publications = [...(extracted?.publications || []), ...(payload.publications || [])];
+    const projects = [...(extracted?.projects || []), ...(payload.projects || [])];
+    if (extracted && (publications.length || projects.length)) {
+      await this.purgeSourceCollections(userId, 'rg', { publications: true });
+    }
+    if (publications.length) {
+      await this.mergePublications(userId, publications, 'rg');
     }
 
-    if (payload.projects?.length) {
-      const projectsAsPublications = payload.projects.map((project) => ({
+    if (projects.length) {
+      const projectsAsPublications = projects.map((project) => ({
         ...project,
         venue: project.venue || 'Project'
       }));
@@ -426,11 +596,72 @@ export class CvService {
         this.applyProfileField(profile, 'affiliation', parsed.affiliation, 'orcid');
         this.applyProfileField(profile, 'bio', parsed.bio, 'orcid');
         await profile.save();
+        await this.purgeSourceCollections(userId, 'orcid', {
+          experiences: true,
+          education: true,
+          publications: true
+        });
         await this.mergeExperiences(userId, parsed.experiences, 'orcid');
         await this.mergeEducation(userId, parsed.education, 'orcid');
         await this.mergePublications(userId, parsed.publications, 'orcid');
       } catch (error) {
         throw new InternalServerErrorException('ORCID refresh failed');
+      }
+    }
+
+    if (profile.sourceSettings.linkedin && this.trimOrEmpty(profile.links.linkedinUrl || '')) {
+      const linkedinUrl = this.normalizeLinkedinUrl(profile.links.linkedinUrl || '');
+      try {
+        const parsed = await this.fetchLinkedinPublicProfile(linkedinUrl);
+        this.applyProfileField(profile, 'fullName', parsed.fullName, 'linkedin');
+        this.applyProfileField(profile, 'headline', parsed.headline, 'linkedin');
+        this.applyProfileField(profile, 'affiliation', parsed.affiliation, 'linkedin');
+        this.applyProfileField(profile, 'bio', parsed.bio, 'linkedin');
+        await profile.save();
+
+        await this.purgeSourceCollections(userId, 'linkedin', {
+          experiences: true,
+          education: true,
+          skills: true
+        });
+        await this.mergeExperiences(userId, parsed.experiences, 'linkedin');
+        await this.mergeEducation(userId, parsed.education, 'linkedin');
+        await this.mergeSkills(userId, parsed.skills, 'linkedin');
+      } catch (_error) {
+        const inferred = this.inferLinkedinProfileFromUrl(linkedinUrl);
+        this.applyProfileField(profile, 'fullName', inferred.fullName, 'linkedin');
+        this.applyProfileField(profile, 'headline', inferred.headline, 'linkedin');
+        this.applyProfileField(profile, 'affiliation', inferred.affiliation, 'linkedin');
+        this.applyProfileField(profile, 'bio', inferred.bio, 'linkedin');
+        await profile.save();
+      }
+    }
+
+    if (profile.sourceSettings.researchgate && this.trimOrEmpty(profile.links.researchGateUrl || '')) {
+      const researchGateUrl = this.normalizeResearchGateUrl(profile.links.researchGateUrl || '');
+      try {
+        const parsed = await this.fetchResearchGatePublicProfile(researchGateUrl);
+        this.applyProfileField(profile, 'fullName', parsed.fullName, 'rg');
+        this.applyProfileField(profile, 'headline', parsed.headline, 'rg');
+        this.applyProfileField(profile, 'affiliation', parsed.affiliation, 'rg');
+        this.applyProfileField(profile, 'bio', parsed.bio, 'rg');
+        await profile.save();
+
+        await this.purgeSourceCollections(userId, 'rg', { publications: true });
+        await this.mergePublications(userId, parsed.publications, 'rg');
+
+        const projectsAsPublications = parsed.projects.map((project) => ({
+          ...project,
+          venue: project.venue || 'Project'
+        }));
+        await this.mergePublications(userId, projectsAsPublications, 'rg');
+      } catch (_error) {
+        const inferred = this.inferResearchGateProfileFromUrl(researchGateUrl);
+        this.applyProfileField(profile, 'fullName', inferred.fullName, 'rg');
+        this.applyProfileField(profile, 'headline', inferred.headline, 'rg');
+        this.applyProfileField(profile, 'affiliation', inferred.affiliation, 'rg');
+        this.applyProfileField(profile, 'bio', inferred.bio, 'rg');
+        await profile.save();
       }
     }
 
@@ -585,24 +816,38 @@ export class CvService {
       return { configured: false, profile: null };
     }
 
+    const owner = await this.usersService.findById(publicProfile.userId.toString());
+    const fallbackPhotoUrl = this.trimOrEmpty(owner.avatarUrl || '') || undefined;
+
     const stored = this.readStoredHelperProfile(publicProfile);
     if (stored) {
       return {
         configured: true,
-        profile: this.sanitizeHelperProfileForPublic(stored)
+        profile: this.sanitizeHelperProfileForPublic(stored, fallbackPhotoUrl)
       };
     }
 
     const dto = await this.toDto(publicProfile, true);
     return {
       configured: true,
-      profile: this.sanitizeHelperProfileForPublic(this.mapLegacyDtoToHelperProfile(dto))
+      profile: this.sanitizeHelperProfileForPublic(this.mapLegacyDtoToHelperProfile(dto), fallbackPhotoUrl)
     };
   }
 
   async getPublicBySlug(slug: string): Promise<any> {
     const normalized = this.normalizeSlug(slug);
     const profile = await this.cvProfileModel.findOne({ slug: normalized, isPublic: true }).exec();
+    if (!profile) {
+      throw new NotFoundException('CV not found');
+    }
+    return this.toDto(profile, true);
+  }
+
+  async getLatestPublic(): Promise<any> {
+    const profile = await this.cvProfileModel
+      .findOne({ isPublic: true })
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .exec();
     if (!profile) {
       throw new NotFoundException('CV not found');
     }
@@ -702,7 +947,8 @@ export class CvService {
       Accept: 'application/vnd.github+json',
       'User-Agent': 'GG-Project-CV'
     };
-    const githubToken = this.trimOrEmpty(appConfig.githubApiToken || '');
+    const githubTokenRaw = this.trimOrEmpty(appConfig.githubApiToken || '');
+    const githubToken = this.isConfiguredOptionalValue(githubTokenRaw) ? githubTokenRaw : '';
     if (githubToken) {
       headers.Authorization = `Bearer ${githubToken}`;
     }
@@ -1357,13 +1603,18 @@ export class CvService {
     return sanitizeCvHelperProfile(raw);
   }
 
-  private sanitizeHelperProfileForPublic(input: CvHelperProfile): CvHelperProfile {
+  private sanitizeHelperProfileForPublic(input: CvHelperProfile, fallbackPhotoUrl?: string): CvHelperProfile {
     const profile = sanitizeCvHelperProfile(input);
     const publicEmail = profile.contact.publicEmail || profile.identity.email;
+    const profilePhoto =
+      this.trimOrEmpty(profile.identity.photoUrl || '') ||
+      this.trimOrEmpty(fallbackPhotoUrl || '') ||
+      undefined;
     return {
       ...profile,
       identity: {
         ...profile.identity,
+        photoUrl: profilePhoto,
         email: undefined
       },
       contact: {
@@ -1378,7 +1629,7 @@ export class CvService {
     const fullName = this.trimOrEmpty(dto?.fullName || dto?.title || '');
     const orcid = this.trimOrEmpty(links.orcidUrl || links.orcidId || '');
     const halUrl = this.resolveHalLink(orcid, fullName);
-    const thesesUrl = this.resolveThesesLink(fullName);
+    const thesesUrl = this.trimOrEmpty(links.theses || '');
 
     const education = Array.isArray(dto?.education)
       ? dto.education.map((item: any) => ({
@@ -1433,6 +1684,7 @@ export class CvService {
         title: this.trimOrEmpty(dto?.headline || ''),
         location: this.trimOrEmpty(dto?.location || ''),
         summary: this.trimOrEmpty(dto?.bio || dto?.summary || ''),
+        photoUrl: this.trimOrEmpty(dto?.profileImageUrl || '') || undefined,
         email: this.trimOrEmpty(links.email || '') || undefined,
         phone: undefined,
         links: {
@@ -1751,6 +2003,1634 @@ export class CvService {
     return value || undefined;
   }
 
+  private normalizeLinkedinUrl(raw: string): string {
+    return this.normalizeSocialProfileUrl(raw, 'linkedin');
+  }
+
+  private normalizeResearchGateUrl(raw: string): string {
+    return this.normalizeSocialProfileUrl(raw, 'researchgate');
+  }
+
+  private normalizeSocialProfileUrl(raw: string, network: 'linkedin' | 'researchgate'): string {
+    const trimmed = this.trimOrEmpty(raw);
+    if (!trimmed) return '';
+    const candidate = this.extractSocialProfileUrlCandidate(trimmed, network);
+    const withProtocol = /^[a-z]+:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(withProtocol);
+    } catch (_error) {
+      throw new BadRequestException(network === 'linkedin' ? 'linkedin_url_invalid' : 'researchgate_url_invalid');
+    }
+
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      throw new BadRequestException(network === 'linkedin' ? 'linkedin_url_invalid' : 'researchgate_url_invalid');
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isLinkedinHost = host === 'linkedin.com' || host.endsWith('.linkedin.com');
+    const isLinkedinShortHost = host === 'lnkd.in' || host.endsWith('.lnkd.in');
+    const isResearchGateHost = host === 'researchgate.net' || host.endsWith('.researchgate.net');
+    const isAllowed = network === 'linkedin' ? (isLinkedinHost || isLinkedinShortHost) : isResearchGateHost;
+    if (!isAllowed) {
+      throw new BadRequestException(network === 'linkedin' ? 'linkedin_url_invalid' : 'researchgate_url_invalid');
+    }
+
+    parsed.hash = '';
+    return parsed.toString();
+  }
+
+  private extractSocialProfileUrlCandidate(raw: string, network: 'linkedin' | 'researchgate'): string {
+    const source = this.trimOrEmpty(raw);
+    if (!source) return '';
+    const patterns =
+      network === 'linkedin'
+        ? [
+            /https?:\/\/(?:[a-z0-9-]+\.)?linkedin\.com\/[^\s<>"')]+/i,
+            /https?:\/\/(?:[a-z0-9-]+\.)?lnkd\.in\/[^\s<>"')]+/i,
+            /(?:[a-z0-9-]+\.)?linkedin\.com\/[^\s<>"')]+/i,
+            /(?:[a-z0-9-]+\.)?lnkd\.in\/[^\s<>"')]+/i
+          ]
+        : [
+            /https?:\/\/(?:[a-z0-9-]+\.)?researchgate\.net\/[^\s<>"')]+/i,
+            /(?:[a-z0-9-]+\.)?researchgate\.net\/[^\s<>"')]+/i
+          ];
+    for (const pattern of patterns) {
+      const match = source.match(pattern);
+      if (match?.[0]) {
+        return this.sanitizeSocialUrlToken(match[0]);
+      }
+    }
+    return this.sanitizeSocialUrlToken(source);
+  }
+
+  private sanitizeSocialUrlToken(value: string): string {
+    return this.trimOrEmpty(value).replace(/[),.;!?]+$/g, '');
+  }
+
+  private inferLinkedinProfileFromUrl(linkedinUrl: string): ParsedLinkedinFromUrl {
+    const fullName = this.extractPersonNameFromProfileUrl(linkedinUrl, 'linkedin');
+    const headline = fullName ? 'LinkedIn profile' : '';
+    return {
+      fullName: fullName || undefined,
+      headline: headline || undefined,
+      affiliation: undefined,
+      bio: undefined,
+      experiences: [],
+      education: [],
+      skills: []
+    };
+  }
+
+  private inferResearchGateProfileFromUrl(researchGateUrl: string): ParsedResearchGateFromUrl {
+    const fullName = this.extractPersonNameFromProfileUrl(researchGateUrl, 'researchgate');
+    const headline = fullName ? 'Research profile' : '';
+    return {
+      fullName: fullName || undefined,
+      headline: headline || undefined,
+      affiliation: undefined,
+      bio: undefined,
+      publications: [],
+      projects: []
+    };
+  }
+
+  private extractPersonNameFromProfileUrl(url: string, network: 'linkedin' | 'researchgate'): string {
+    const raw = this.trimOrEmpty(url);
+    if (!raw) return '';
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch (_error) {
+      return '';
+    }
+
+    const segments = parsed.pathname
+      .split('/')
+      .map((item) => this.trimOrEmpty(item))
+      .filter(Boolean)
+      .map((item) => this.safeDecodeURIComponent(item));
+
+    if (!segments.length) return '';
+
+    const primary =
+      network === 'linkedin'
+        ? this.pickLinkedinNameSegment(segments)
+        : this.pickResearchGateNameSegment(segments);
+    if (!primary) return '';
+
+    const cleaned = primary
+      .replace(/\.[a-z0-9]+$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\d{2,}$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return '';
+
+    const tokens = cleaned
+      .split(' ')
+      .map((token) => token.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ'.-]/g, '').trim())
+      .filter((token) => token.length >= 2 && !this.isReservedProfileToken(token));
+    if (tokens.length < 2) return '';
+
+    const filtered = tokens.filter((token) => !this.isLikelyJobDescriptorToken(token));
+    const nameTokens = (filtered.length >= 2 ? filtered : tokens).slice(0, 3);
+    if (nameTokens.length < 2) return '';
+
+    return nameTokens.map((token) => token.charAt(0).toUpperCase() + token.slice(1).toLowerCase()).join(' ');
+  }
+
+  private pickLinkedinNameSegment(segments: string[]): string {
+    const inIndex = segments.findIndex((segment) => segment.toLowerCase() === 'in');
+    if (inIndex >= 0 && segments[inIndex + 1]) {
+      return segments[inIndex + 1];
+    }
+    const pubIndex = segments.findIndex((segment) => segment.toLowerCase() === 'pub');
+    if (pubIndex >= 0 && segments[pubIndex + 1]) {
+      return segments[pubIndex + 1];
+    }
+    return segments[segments.length - 1];
+  }
+
+  private pickResearchGateNameSegment(segments: string[]): string {
+    const profileIndex = segments.findIndex((segment) => segment.toLowerCase() === 'profile');
+    if (profileIndex >= 0 && segments[profileIndex + 1]) {
+      return segments[profileIndex + 1];
+    }
+    const contributionsIndex = segments.findIndex((segment) => segment.toLowerCase() === 'scientific-contributions');
+    if (contributionsIndex >= 0 && segments[contributionsIndex + 1]) {
+      return segments[contributionsIndex + 1];
+    }
+    return segments[segments.length - 1];
+  }
+
+  private isReservedProfileToken(token: string): boolean {
+    const normalized = token.toLowerCase();
+    return [
+      'profile',
+      'linkedin',
+      'researchgate',
+      'scientific',
+      'contributions',
+      'publication',
+      'publications',
+      'project',
+      'projects',
+      'user'
+    ].includes(normalized);
+  }
+
+  private isLikelyJobDescriptorToken(token: string): boolean {
+    const normalized = token.toLowerCase();
+    return [
+      'phd',
+      'ph.d',
+      'msc',
+      'm.sc',
+      'bsc',
+      'b.sc',
+      'mba',
+      'md',
+      'dr',
+      'doctor',
+      'data',
+      'scientist',
+      'engineer',
+      'developer',
+      'architect',
+      'manager',
+      'consultant',
+      'student',
+      'researcher',
+      'professor',
+      'lead',
+      'senior',
+      'principal',
+      'founder',
+      'ceo',
+      'cto',
+      'coo',
+      'owner',
+      'freelance',
+      'intern'
+    ].includes(normalized);
+  }
+
+  private safeDecodeURIComponent(value: string): string {
+    try {
+      return decodeURIComponent(value);
+    } catch (_error) {
+      return value;
+    }
+  }
+
+  private async fetchLinkedinPublicProfile(linkedinUrl: string): Promise<ParsedLinkedinFromUrl> {
+    const html = await this.fetchPublicProfileHtml(linkedinUrl);
+    const titleTag = this.extractHtmlTitle(html);
+    const ogTitle = this.extractMetaContent(html, 'property', 'og:title') || this.extractMetaContent(html, 'name', 'twitter:title');
+    const metaDescription =
+      this.extractMetaContent(html, 'property', 'og:description') ||
+      this.extractMetaContent(html, 'name', 'description');
+    if (this.isLikelyLinkedinAuthWall(ogTitle || titleTag, metaDescription, html)) {
+      return this.inferLinkedinProfileFromUrl(linkedinUrl);
+    }
+    const jsonLdNodes = this.extractJsonLdNodes(html);
+
+    let fullName = this.extractLinkedinNameFromTitle(ogTitle || titleTag);
+    let headline = this.extractLinkedinHeadlineFromTitle(ogTitle || titleTag);
+    let affiliation = this.extractAffiliationFromText(metaDescription);
+    let bio = this.trimOrEmpty(metaDescription || '');
+
+    const experiences: CvExperienceInputDto[] = [];
+    const education: CvEducationInputDto[] = [];
+    const skills: CvSkillInputDto[] = [];
+
+    for (const node of jsonLdNodes) {
+      if (!this.isJsonLdType(node, 'person')) continue;
+
+      fullName = fullName || this.trimOrEmpty(this.firstString(node['name']) || '');
+      headline =
+        headline ||
+        this.trimOrEmpty(this.firstString(node['jobTitle']) || this.firstString(node['headline']) || '');
+      affiliation =
+        affiliation ||
+        this.extractEntityName(node['worksFor']) ||
+        this.extractEntityName(node['affiliation']);
+      bio = bio || this.trimOrEmpty(this.firstString(node['description']) || '');
+
+      const knowsAbout = this.stringList(node['knowsAbout']);
+      for (const name of knowsAbout) {
+        const skillName = this.trimOrEmpty(name);
+        if (!skillName) continue;
+        skills.push({
+          name: skillName,
+          source: 'linkedin'
+        });
+      }
+
+      const alumni = Array.isArray(node['alumniOf'])
+        ? node['alumniOf']
+        : node['alumniOf']
+          ? [node['alumniOf']]
+          : [];
+      for (const item of alumni) {
+        const school = this.extractEntityName(item);
+        if (!school) continue;
+        education.push({
+          degree: school,
+          institution: school,
+          source: 'linkedin'
+        });
+      }
+
+      const occupations = Array.isArray(node['hasOccupation'])
+        ? node['hasOccupation']
+        : node['hasOccupation']
+          ? [node['hasOccupation']]
+          : [];
+      for (const item of occupations) {
+        const title = this.trimOrEmpty(this.firstString(item?.['name']) || this.firstString(item?.['jobTitle']) || '');
+        const organization =
+          this.extractEntityName(item?.['worksFor']) ||
+          this.extractEntityName(item?.['organization']) ||
+          this.extractEntityName(item?.['occupationLocation']);
+        if (!title && !organization) continue;
+        experiences.push({
+          title: title || organization || 'Role',
+          organization,
+          source: 'linkedin'
+        });
+      }
+    }
+
+    const scanned = this.scanLinkedinPageContent(html, linkedinUrl);
+    fullName = fullName || scanned.fullName || '';
+    headline = headline || scanned.headline || '';
+    affiliation = affiliation || scanned.affiliation || '';
+    bio = bio || scanned.bio || '';
+    experiences.push(...scanned.experiences);
+    education.push(...scanned.education);
+    skills.push(...scanned.skills);
+
+    if (!headline) {
+      headline = this.extractLinkedinHeadlineFromDescription(metaDescription);
+    }
+    if (!affiliation) {
+      affiliation = this.extractAffiliationFromText(headline);
+    }
+
+    if ((headline || affiliation) && !experiences.length) {
+      experiences.push({
+        title: headline || 'Role',
+        organization: affiliation || '',
+        source: 'linkedin'
+      });
+    }
+
+    const dedupedExperiences = new Map<string, CvExperienceInputDto>();
+    for (const item of experiences) {
+      const key = this.experienceKey(
+        this.trimOrEmpty(item.title || ''),
+        this.trimOrEmpty(item.organization || ''),
+        this.trimOrEmpty(item.startDate || ''),
+        this.trimOrEmpty(item.endDate || '')
+      );
+      if (key && !dedupedExperiences.has(key)) {
+        dedupedExperiences.set(key, item);
+      }
+    }
+
+    const dedupedEducation = new Map<string, CvEducationInputDto>();
+    for (const item of education) {
+      const key = this.educationKey(
+        this.trimOrEmpty(item.degree || ''),
+        this.trimOrEmpty(item.institution || ''),
+        this.trimOrEmpty(item.year || '')
+      );
+      if (key && !dedupedEducation.has(key)) {
+        dedupedEducation.set(key, item);
+      }
+    }
+
+    const dedupedSkills = new Map<string, CvSkillInputDto>();
+    for (const item of skills) {
+      const key = this.skillKey(this.trimOrEmpty(item.name || ''));
+      if (key && !dedupedSkills.has(key)) {
+        dedupedSkills.set(key, item);
+      }
+    }
+
+    return {
+      fullName: fullName || undefined,
+      headline: headline || undefined,
+      affiliation: affiliation || undefined,
+      bio: bio || undefined,
+      experiences: [...dedupedExperiences.values()],
+      education: [...dedupedEducation.values()],
+      skills: [...dedupedSkills.values()]
+    };
+  }
+
+  private async fetchResearchGatePublicProfile(researchGateUrl: string): Promise<ParsedResearchGateFromUrl> {
+    const html = await this.fetchPublicProfileHtml(researchGateUrl);
+    const titleTag = this.extractHtmlTitle(html);
+    const ogTitle = this.extractMetaContent(html, 'property', 'og:title') || this.extractMetaContent(html, 'name', 'twitter:title');
+    const metaDescription =
+      this.extractMetaContent(html, 'property', 'og:description') ||
+      this.extractMetaContent(html, 'name', 'description');
+    if (this.isLikelyResearchGateBlockedPage(ogTitle || titleTag, html)) {
+      return this.inferResearchGateProfileFromUrl(researchGateUrl);
+    }
+    const jsonLdNodes = this.extractJsonLdNodes(html);
+
+    let fullName = this.extractResearchGateNameFromTitle(ogTitle || titleTag);
+    let affiliation = this.extractAffiliationFromText(metaDescription);
+    let headline = this.extractLinkedinHeadlineFromDescription(metaDescription);
+    let bio = this.trimOrEmpty(metaDescription || '');
+
+    const publications: CvPublicationInputDto[] = [];
+    const projects: CvPublicationInputDto[] = [];
+
+    for (const node of jsonLdNodes) {
+      if (this.isJsonLdType(node, 'person')) {
+        fullName = fullName || this.trimOrEmpty(this.firstString(node['name']) || '');
+        affiliation =
+          affiliation ||
+          this.extractEntityName(node['affiliation']) ||
+          this.extractEntityName(node['worksFor']);
+        headline =
+          headline ||
+          this.trimOrEmpty(this.firstString(node['jobTitle']) || this.firstString(node['headline']) || '');
+        bio = bio || this.trimOrEmpty(this.firstString(node['description']) || '');
+        continue;
+      }
+
+      if (this.isJsonLdType(node, 'scholarlyarticle') || this.isJsonLdType(node, 'article') || this.isJsonLdType(node, 'creativework')) {
+        const parsed = this.extractPublicationFromJsonLd(node, 'rg');
+        if (parsed) {
+          publications.push(parsed);
+        }
+        continue;
+      }
+
+      if (this.isJsonLdType(node, 'project')) {
+        const parsed = this.extractPublicationFromJsonLd(node, 'rg');
+        if (parsed) {
+          projects.push({
+            ...parsed,
+            venue: parsed.venue || 'Project'
+          });
+        }
+      }
+    }
+
+    const scanned = this.scanResearchGatePageContent(html, researchGateUrl);
+    fullName = fullName || scanned.fullName || '';
+    headline = headline || scanned.headline || '';
+    affiliation = affiliation || scanned.affiliation || '';
+    bio = bio || scanned.bio || '';
+    publications.push(...scanned.publications);
+    projects.push(...scanned.projects);
+
+    const fallbackPublications = this.extractResearchGateLinkPublications(html, 'publication', researchGateUrl);
+    const fallbackProjects = this.extractResearchGateLinkPublications(html, 'project', researchGateUrl).map((item) => ({
+      ...item,
+      venue: item.venue || 'Project'
+    }));
+    publications.push(...fallbackPublications);
+    projects.push(...fallbackProjects);
+
+    const dedupedPublications = new Map<string, CvPublicationInputDto>();
+    for (const item of publications) {
+      const key = this.publicationKey(
+        this.trimOrEmpty(item.title || ''),
+        this.trimOrEmpty(item.venue || ''),
+        this.trimOrEmpty(item.year || ''),
+        this.trimOrEmpty(item.doi || '')
+      );
+      if (key && !dedupedPublications.has(key)) {
+        dedupedPublications.set(key, item);
+      }
+    }
+
+    const dedupedProjects = new Map<string, CvPublicationInputDto>();
+    for (const item of projects) {
+      const key = this.publicationKey(
+        this.trimOrEmpty(item.title || ''),
+        this.trimOrEmpty(item.venue || 'Project'),
+        this.trimOrEmpty(item.year || ''),
+        this.trimOrEmpty(item.doi || '')
+      );
+      if (key && !dedupedProjects.has(key)) {
+        dedupedProjects.set(key, item);
+      }
+    }
+
+    return {
+      fullName: fullName || undefined,
+      headline: headline || undefined,
+      affiliation: affiliation || undefined,
+      bio: bio || undefined,
+      publications: [...dedupedPublications.values()],
+      projects: [...dedupedProjects.values()]
+    };
+  }
+
+  private async fetchPublicProfileHtml(url: string): Promise<string> {
+    const host = this.extractHostname(url);
+    const shouldTryBrowserFallback = this.shouldUseBrowserProfileFetch(host);
+    if (shouldTryBrowserFallback) {
+      const browserHtml = await this.fetchProfileHtmlViaBrowser(url);
+      if (browserHtml) {
+        return browserHtml;
+      }
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), CV_PROFILE_FETCH_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: this.buildProfileFetchHeaders()
+      });
+      if (!response.ok) {
+        if (shouldTryBrowserFallback) {
+          const browserHtml = await this.fetchProfileHtmlViaBrowser(url);
+          if (browserHtml) {
+            return browserHtml;
+          }
+        }
+        if (this.isLinkedinHost(host) && [403, 429, 999].includes(response.status)) {
+          throw new BadRequestException('linkedin_profile_blocked_use_zip');
+        }
+        if (this.isResearchGateHost(host) && [403, 429].includes(response.status)) {
+          throw new BadRequestException('researchgate_profile_blocked_limited');
+        }
+        throw new BadRequestException(`Unable to fetch profile URL (${response.status})`);
+      }
+      const contentType = this.trimOrEmpty(response.headers.get('content-type') || '').toLowerCase();
+      if (contentType && !contentType.includes('text/html')) {
+        throw new BadRequestException('Profile URL did not return HTML content');
+      }
+      const html = await response.text();
+      if (!this.trimOrEmpty(html)) {
+        if (shouldTryBrowserFallback) {
+          const browserHtml = await this.fetchProfileHtmlViaBrowser(url);
+          if (browserHtml) {
+            return browserHtml;
+          }
+        }
+        throw new BadRequestException('Profile URL returned empty content');
+      }
+      return html.slice(0, CV_PROFILE_FETCH_MAX_HTML_BYTES);
+    } catch (error: any) {
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
+      if (error?.name === 'AbortError') {
+        if (shouldTryBrowserFallback) {
+          const browserHtml = await this.fetchProfileHtmlViaBrowser(url);
+          if (browserHtml) {
+            return browserHtml;
+          }
+        }
+        throw new BadRequestException('Profile request timed out');
+      }
+      if (shouldTryBrowserFallback) {
+        const browserHtml = await this.fetchProfileHtmlViaBrowser(url);
+        if (browserHtml) {
+          return browserHtml;
+        }
+      }
+      throw new BadRequestException('Unable to fetch profile URL');
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private shouldUseBrowserProfileFetch(hostname: string): boolean {
+    if (!CV_PROFILE_BROWSER_FALLBACK_ENABLED) return false;
+    return this.isLinkedinHost(hostname) || this.isResearchGateHost(hostname);
+  }
+
+  private async fetchProfileHtmlViaBrowser(url: string): Promise<string | null> {
+    let browser: any = null;
+    let context: any = null;
+    try {
+      const requireFn = Function('return require')() as NodeJS.Require;
+      let playwright: any = null;
+      try {
+        playwright = requireFn('playwright');
+      } catch (_error) {
+        try {
+          playwright = requireFn('playwright-core');
+        } catch (_innerError) {
+          return null;
+        }
+      }
+
+      const chromium = playwright?.chromium;
+      if (!chromium) return null;
+
+      const launchOptions: Record<string, unknown> = {
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-blink-features=AutomationControlled',
+          '--disable-dev-shm-usage'
+        ]
+      };
+      const executablePath = this.resolveBrowserExecutablePath();
+      if (executablePath) {
+        launchOptions['executablePath'] = executablePath;
+      }
+      browser = await chromium.launch(launchOptions);
+      const headers = this.buildProfileFetchHeaders();
+      context = await browser.newContext({
+        userAgent: headers['User-Agent'],
+        locale: 'fr-FR',
+        javaScriptEnabled: true,
+        timezoneId: 'Europe/Paris',
+        colorScheme: 'light',
+        viewport: { width: 1366, height: 768 },
+        extraHTTPHeaders: {
+          'accept-language': headers['Accept-Language'] || 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7'
+        }
+      });
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+      });
+      const page = await context.newPage();
+      await page.goto(url, {
+        waitUntil: 'domcontentloaded',
+        timeout: CV_PROFILE_BROWSER_NAV_TIMEOUT_MS
+      });
+      await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => undefined);
+      await page.waitForTimeout(CV_PROFILE_BROWSER_WAIT_MS);
+      const html = this.trimOrEmpty(await page.content());
+      if (!html) return null;
+      return html.slice(0, CV_PROFILE_FETCH_MAX_HTML_BYTES);
+    } catch (_error) {
+      return null;
+    } finally {
+      try {
+        await context?.close();
+      } catch (_error) {
+        // no-op
+      }
+      try {
+        await browser?.close();
+      } catch (_error) {
+        // no-op
+      }
+    }
+  }
+
+  private resolveBrowserExecutablePath(): string | undefined {
+    const configured = this.trimOrEmpty(process.env.CV_PROFILE_BROWSER_EXECUTABLE || '');
+    return configured || undefined;
+  }
+
+  private hasMeaningfulLinkedinData(parsed: ParsedLinkedinFromUrl | null): boolean {
+    if (!parsed) return false;
+    return Boolean(
+      this.isLikelyPersonFullName(parsed.fullName || '') ||
+        parsed.experiences.length ||
+        parsed.education.length ||
+        parsed.skills.length
+    );
+  }
+
+  private hasMeaningfulResearchGateData(parsed: ParsedResearchGateFromUrl | null): boolean {
+    if (!parsed) return false;
+    return Boolean(
+      this.isLikelyPersonFullName(parsed.fullName || '') ||
+        parsed.publications.length ||
+        parsed.projects.length
+    );
+  }
+
+  private extractHostname(url: string): string {
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch (_error) {
+      return '';
+    }
+  }
+
+  private isLinkedinHost(hostname: string): boolean {
+    return hostname === 'linkedin.com' || hostname.endsWith('.linkedin.com') || hostname === 'lnkd.in' || hostname.endsWith('.lnkd.in');
+  }
+
+  private isResearchGateHost(hostname: string): boolean {
+    return hostname === 'researchgate.net' || hostname.endsWith('.researchgate.net');
+  }
+
+  private buildProfileFetchHeaders(): Record<string, string> {
+    return {
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+    };
+  }
+
+  private extractHtmlTitle(html: string): string {
+    const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    return this.cleanHtmlText(match?.[1] || '');
+  }
+
+  private extractMetaContent(html: string, attrType: 'name' | 'property', attrValue: string): string {
+    const escapedAttr = this.escapeRegex(attrValue);
+    const patternA = new RegExp(
+      `<meta[^>]*${attrType}\\s*=\\s*["']${escapedAttr}["'][^>]*content\\s*=\\s*["']([\\s\\S]*?)["'][^>]*>`,
+      'i'
+    );
+    const patternB = new RegExp(
+      `<meta[^>]*content\\s*=\\s*["']([\\s\\S]*?)["'][^>]*${attrType}\\s*=\\s*["']${escapedAttr}["'][^>]*>`,
+      'i'
+    );
+    const match = html.match(patternA) || html.match(patternB);
+    return this.cleanHtmlText(match?.[1] || '');
+  }
+
+  private extractJsonLdNodes(html: string): Array<Record<string, any>> {
+    const scriptRegex = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+    const nodes: Array<Record<string, any>> = [];
+    let match: RegExpExecArray | null = null;
+
+    while ((match = scriptRegex.exec(html)) !== null) {
+      const content = this.trimOrEmpty(this.decodeHtmlEntities(match[1] || ''));
+      if (!content) continue;
+      try {
+        const parsed = JSON.parse(content);
+        nodes.push(...this.flattenJsonLdNodes(parsed));
+      } catch (_error) {
+        continue;
+      }
+    }
+
+    return nodes;
+  }
+
+  private scanLinkedinPageContent(html: string, _baseUrl: string): ParsedLinkedinFromUrl {
+    const raw = this.decodeHtmlEntities(html);
+    const text = this.cleanHtmlText(html);
+
+    const firstName = this.pickFirstRegexValue(raw, [/"firstName"\s*:\s*"([^"]{1,120})"/i, /"givenName"\s*:\s*"([^"]{1,120})"/i]);
+    const lastName = this.pickFirstRegexValue(raw, [/"lastName"\s*:\s*"([^"]{1,120})"/i, /"familyName"\s*:\s*"([^"]{1,120})"/i]);
+    const fullNameCandidate = [firstName, lastName].filter(Boolean).join(' ').trim();
+    const fullName = this.isLikelyHumanName(fullNameCandidate) ? fullNameCandidate : '';
+
+    const headline = this.pickFirstRegexValue(raw, [/"headline"\s*:\s*"([^"]{2,220})"/i, /"occupation"\s*:\s*"([^"]{2,220})"/i]);
+    const affiliation = this.pickFirstRegexValue(raw, [/"companyName"\s*:\s*"([^"]{2,220})"/i, /"company"\s*:\s*"([^"]{2,220})"/i]);
+    const bio = this.pickFirstRegexValue(raw, [/"summary"\s*:\s*"([^"]{8,500})"/i, /"description"\s*:\s*"([^"]{8,500})"/i]);
+    const heuristic = this.extractLinkedinSectionHeuristics(text);
+
+    const experiences = [
+      ...this.extractLinkedinExperiencesFromRaw(raw),
+      ...heuristic.experiences
+    ];
+    const education = [
+      ...this.extractLinkedinEducationFromRaw(raw),
+      ...heuristic.education
+    ];
+    const skills = [
+      ...this.extractLinkedinSkillsFromRaw(raw),
+      ...heuristic.skills
+    ];
+
+    return {
+      fullName: fullName || undefined,
+      headline: headline || undefined,
+      affiliation: affiliation || undefined,
+      bio: bio || undefined,
+      experiences,
+      education,
+      skills
+    };
+  }
+
+  private scanResearchGatePageContent(html: string, baseUrl: string): ParsedResearchGateFromUrl {
+    const raw = this.decodeHtmlEntities(html);
+    const text = this.cleanHtmlText(html);
+
+    const fullNameCandidate = this.pickFirstRegexValue(raw, [/"fullName"\s*:\s*"([^"]{2,180})"/i, /"name"\s*:\s*"([^"]{2,180})"/i]);
+    const fullName = this.isLikelyHumanName(fullNameCandidate) ? fullNameCandidate : '';
+    const affiliation = this.pickFirstRegexValue(raw, [/"institution"\s*:\s*"([^"]{2,220})"/i, /"affiliation"\s*:\s*"([^"]{2,220})"/i]);
+    const headline = this.pickFirstRegexValue(raw, [/"jobTitle"\s*:\s*"([^"]{2,220})"/i, /"position"\s*:\s*"([^"]{2,220})"/i]);
+    const bio = this.pickFirstRegexValue(raw, [/"description"\s*:\s*"([^"]{8,500})"/i]);
+
+    const publications = [
+      ...this.extractResearchGatePublicationsFromCitationMeta(html),
+      ...this.extractResearchGatePublicationsFromRaw(raw)
+    ];
+    const projects = this.extractResearchGateSectionHeuristics(text, baseUrl).projects;
+
+    return {
+      fullName: fullName || undefined,
+      headline: headline || undefined,
+      affiliation: affiliation || undefined,
+      bio: bio || undefined,
+      publications,
+      projects
+    };
+  }
+
+  private extractLinkedinExperiencesFromRaw(raw: string): CvExperienceInputDto[] {
+    const output: CvExperienceInputDto[] = [];
+    const patterns = [
+      /"title"\s*:\s*"([^"]{2,180})"[\s\S]{0,380}?"companyName"\s*:\s*"([^"]{2,220})"/gi,
+      /"companyName"\s*:\s*"([^"]{2,220})"[\s\S]{0,380}?"title"\s*:\s*"([^"]{2,180})"/gi
+    ];
+
+    for (const pattern of patterns) {
+      let match: RegExpExecArray | null = null;
+      while ((match = pattern.exec(raw)) !== null) {
+        const a = this.cleanExtractedToken(match[1] || '');
+        const b = this.cleanExtractedToken(match[2] || '');
+        const [title, organization] = pattern.source.startsWith('"title"') ? [a, b] : [b, a];
+        if (!title && !organization) continue;
+
+        const snippet = match[0] || '';
+        const startDate = this.parseYearFromSnippet(snippet, /"startDate"[\s\S]{0,100}?"year"\s*:\s*(\d{4})/i);
+        const endDate = this.parseYearFromSnippet(snippet, /"endDate"[\s\S]{0,100}?"year"\s*:\s*(\d{4})/i);
+        output.push({
+          title: title || organization || 'Role',
+          organization: organization || '',
+          startDate,
+          endDate,
+          source: 'linkedin'
+        });
+      }
+    }
+
+    const deduped = new Map<string, CvExperienceInputDto>();
+    for (const item of output) {
+      const key = this.experienceKey(item.title, item.organization || '', item.startDate || '', item.endDate || '');
+      if (key && !deduped.has(key)) {
+        deduped.set(key, item);
+      }
+    }
+    return [...deduped.values()];
+  }
+
+  private extractLinkedinEducationFromRaw(raw: string): CvEducationInputDto[] {
+    const output: CvEducationInputDto[] = [];
+    const patterns = [
+      /"schoolName"\s*:\s*"([^"]{2,220})"[\s\S]{0,320}?"degreeName"\s*:\s*"([^"]{1,220})"/gi,
+      /"degreeName"\s*:\s*"([^"]{1,220})"[\s\S]{0,320}?"schoolName"\s*:\s*"([^"]{2,220})"/gi
+    ];
+
+    for (const pattern of patterns) {
+      let match: RegExpExecArray | null = null;
+      while ((match = pattern.exec(raw)) !== null) {
+        const a = this.cleanExtractedToken(match[1] || '');
+        const b = this.cleanExtractedToken(match[2] || '');
+        const [institution, degree] = pattern.source.startsWith('"schoolName"') ? [a, b] : [b, a];
+        if (!institution && !degree) continue;
+        const snippet = match[0] || '';
+        const year =
+          this.parseYearFromSnippet(snippet, /"endDate"[\s\S]{0,100}?"year"\s*:\s*(\d{4})/i) ||
+          this.parseYearFromSnippet(snippet, /"startDate"[\s\S]{0,100}?"year"\s*:\s*(\d{4})/i);
+
+        output.push({
+          degree: degree || institution || 'Degree',
+          institution: institution || '',
+          year,
+          source: 'linkedin'
+        });
+      }
+    }
+
+    const deduped = new Map<string, CvEducationInputDto>();
+    for (const item of output) {
+      const key = this.educationKey(item.degree, item.institution || '', item.year || '');
+      if (key && !deduped.has(key)) {
+        deduped.set(key, item);
+      }
+    }
+    return [...deduped.values()];
+  }
+
+  private extractLinkedinSkillsFromRaw(raw: string): CvSkillInputDto[] {
+    const output: CvSkillInputDto[] = [];
+    const patterns = [
+      /"skill(?:Name)?"\s*:\s*"([^"]{2,80})"/gi,
+      /fs_skill[\s\S]{0,140}?"name"\s*:\s*"([^"]{2,80})"/gi
+    ];
+
+    for (const pattern of patterns) {
+      let match: RegExpExecArray | null = null;
+      while ((match = pattern.exec(raw)) !== null) {
+        const name = this.cleanExtractedToken(match[1] || '');
+        if (!name || name.length > 80) continue;
+        output.push({
+          name,
+          source: 'linkedin'
+        });
+      }
+    }
+
+    const deduped = new Map<string, CvSkillInputDto>();
+    for (const item of output) {
+      const key = this.skillKey(item.name);
+      if (key && !deduped.has(key)) {
+        deduped.set(key, item);
+      }
+    }
+    return [...deduped.values()];
+  }
+
+  private extractLinkedinSectionHeuristics(text: string): {
+    experiences: CvExperienceInputDto[];
+    education: CvEducationInputDto[];
+    skills: CvSkillInputDto[];
+  } {
+    const lines = this.toLinesForHeuristic(text);
+    const experiences: CvExperienceInputDto[] = [];
+    const education: CvEducationInputDto[] = [];
+    const skills: CvSkillInputDto[] = [];
+    let section: 'experience' | 'education' | 'skills' | '' = '';
+    let rowBudget = 0;
+
+    for (const line of lines) {
+      const normalized = this.normalizeLoose(line);
+      if (this.isSectionMarker(normalized, ['experience', 'experiences', 'expérience'])) {
+        section = 'experience';
+        rowBudget = 80;
+        continue;
+      }
+      if (this.isSectionMarker(normalized, ['education', 'formation'])) {
+        section = 'education';
+        rowBudget = 60;
+        continue;
+      }
+      if (this.isSectionMarker(normalized, ['skills', 'competences', 'compétences'])) {
+        section = 'skills';
+        rowBudget = 50;
+        continue;
+      }
+      if (!section || !rowBudget) continue;
+      rowBudget -= 1;
+
+      if (section === 'skills') {
+        const parts = line.split(/[|,;•]/g).map((item) => this.trimOrEmpty(item)).filter(Boolean);
+        for (const part of parts) {
+          if (part.length < 2 || part.length > 60) continue;
+          if (/^(experience|education|formation|skills?)$/i.test(part)) continue;
+          skills.push({ name: part, source: 'linkedin' });
+        }
+        continue;
+      }
+
+      if (section === 'experience') {
+        const atMatch = line.match(/^(.+?)\s+(?:at|chez)\s+(.+)$/i);
+        if (atMatch) {
+          experiences.push({
+            title: this.trimOrEmpty(atMatch[1]),
+            organization: this.trimOrEmpty(atMatch[2]),
+            source: 'linkedin'
+          });
+          continue;
+        }
+      }
+
+      if (section === 'education') {
+        const split = line.split(/\s+-\s+/).map((item) => this.trimOrEmpty(item)).filter(Boolean);
+        if (split.length >= 2) {
+          education.push({
+            degree: split[0],
+            institution: split[1],
+            year: this.extractYearOnly(split.slice(2).join(' ')),
+            source: 'linkedin'
+          });
+        }
+      }
+    }
+
+    return { experiences, education, skills };
+  }
+
+  private extractResearchGatePublicationsFromCitationMeta(html: string): CvPublicationInputDto[] {
+    const titles = this.extractMetaContents(html, 'name', 'citation_title');
+    const journals = this.extractMetaContents(html, 'name', 'citation_journal_title');
+    const dates = this.extractMetaContents(html, 'name', 'citation_publication_date');
+    const dois = this.extractMetaContents(html, 'name', 'citation_doi');
+    const urls = [
+      ...this.extractMetaContents(html, 'name', 'citation_public_url'),
+      ...this.extractMetaContents(html, 'name', 'citation_pdf_url')
+    ];
+
+    const output: CvPublicationInputDto[] = [];
+    for (let i = 0; i < titles.length; i += 1) {
+      const title = this.cleanExtractedToken(titles[i] || '');
+      if (!title || !this.isLikelyPublicationTitle(title)) continue;
+      output.push({
+        title,
+        venue: this.cleanExtractedToken(journals[i] || ''),
+        year: this.extractYearOnly(dates[i] || ''),
+        doi: this.normalizeDoi(dois[i] || ''),
+        url: this.cleanExtractedToken(urls[i] || ''),
+        source: 'rg'
+      });
+    }
+    return output;
+  }
+
+  private extractResearchGatePublicationsFromRaw(raw: string): CvPublicationInputDto[] {
+    const output: CvPublicationInputDto[] = [];
+    const patterns = [
+      /"title"\s*:\s*"([^"]{8,260})"[\s\S]{0,260}?"doi"\s*:\s*"([^"]{4,140})"/gi,
+      /"title"\s*:\s*"([^"]{8,260})"[\s\S]{0,260}?"year"\s*:\s*"?((?:19|20)\d{2})"?/gi
+    ];
+
+    for (const pattern of patterns) {
+      let match: RegExpExecArray | null = null;
+      while ((match = pattern.exec(raw)) !== null) {
+        const title = this.cleanExtractedToken(match[1] || '');
+        if (!title || !this.isLikelyPublicationTitle(title)) continue;
+        const snippet = match[0] || '';
+        const year = this.extractYearOnly(match[2] || this.parseYearFromSnippet(snippet, /\b(19|20)\d{2}\b/i));
+        const doi =
+          pattern.source.includes('"doi"')
+            ? this.normalizeDoi(this.cleanExtractedToken(match[2] || ''))
+            : this.normalizeDoi(this.pickFirstRegexValue(snippet, [/"doi"\s*:\s*"([^"]{4,140})"/i]));
+        const journal = this.pickFirstRegexValue(snippet, [/"journal"\s*:\s*"([^"]{2,220})"/i, /"venue"\s*:\s*"([^"]{2,220})"/i]);
+        const url = this.pickFirstRegexValue(snippet, [/"url"\s*:\s*"([^"]{8,300})"/i]);
+        output.push({
+          title,
+          venue: journal || undefined,
+          year: year || undefined,
+          doi: doi || undefined,
+          url: url || (doi ? `https://doi.org/${doi}` : undefined),
+          source: 'rg'
+        });
+      }
+    }
+
+    const deduped = new Map<string, CvPublicationInputDto>();
+    for (const item of output) {
+      const key = this.publicationKey(item.title, item.venue || '', item.year || '', item.doi || '');
+      if (key && !deduped.has(key)) {
+        deduped.set(key, item);
+      }
+    }
+    return [...deduped.values()];
+  }
+
+  private extractResearchGateSectionHeuristics(text: string, _baseUrl: string): { projects: CvPublicationInputDto[] } {
+    const lines = this.toLinesForHeuristic(text);
+    const projects: CvPublicationInputDto[] = [];
+    let section: 'project' | '' = '';
+    let rowBudget = 0;
+
+    for (const line of lines) {
+      const normalized = this.normalizeLoose(line);
+      if (this.isSectionMarker(normalized, ['project', 'projects', 'projet', 'projets'])) {
+        section = 'project';
+        rowBudget = 70;
+        continue;
+      }
+      if (!section || !rowBudget) continue;
+      rowBudget -= 1;
+      if (line.length < 5 || line.length > 260) continue;
+      if (!/[A-Za-zÀ-ÖØ-öø-ÿ]/.test(line)) continue;
+      if (/^(show|read|more|less|view|all)$/i.test(line)) continue;
+
+      projects.push({
+        title: line,
+        venue: 'Project',
+        year: this.extractYearOnly(line) || undefined,
+        source: 'rg'
+      });
+    }
+
+    return { projects };
+  }
+
+  private extractMetaContents(html: string, attrType: 'name' | 'property', attrValue: string): string[] {
+    const out: string[] = [];
+    const tags = html.match(/<meta\s+[^>]*>/gi) || [];
+    const wanted = attrValue.toLowerCase();
+
+    for (const tag of tags) {
+      const currentAttr = this.extractHtmlAttribute(tag, attrType).toLowerCase();
+      if (!currentAttr || currentAttr !== wanted) continue;
+      const content = this.cleanExtractedToken(this.extractHtmlAttribute(tag, 'content'));
+      if (content) out.push(content);
+    }
+
+    return [...new Set(out)];
+  }
+
+  private extractHtmlAttribute(tag: string, attrName: string): string {
+    const escaped = this.escapeRegex(attrName);
+    const match = tag.match(new RegExp(`${escaped}\\s*=\\s*["']([^"']*)["']`, 'i'));
+    return this.trimOrEmpty(match?.[1] || '');
+  }
+
+  private pickFirstRegexValue(source: string, patterns: RegExp[]): string {
+    for (const pattern of patterns) {
+      const match = source.match(pattern);
+      const groups = match && match.length > 1 ? match[1] : '';
+      const value = this.cleanExtractedToken(groups || '');
+      if (value) return value;
+    }
+    return '';
+  }
+
+  private cleanExtractedToken(value: string): string {
+    const decoded = this.decodeJsonEscapes(this.trimOrEmpty(value || ''));
+    if (!decoded) return '';
+    const cleaned = this.cleanHtmlText(decoded).replace(/\s+/g, ' ').trim();
+    if (!cleaned) return '';
+    if (cleaned.length > 420) return cleaned.slice(0, 420).trim();
+    return cleaned;
+  }
+
+  private decodeJsonEscapes(value: string): string {
+    return String(value || '')
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_all, code) => String.fromCharCode(parseInt(code, 16)))
+      .replace(/\\n/g, ' ')
+      .replace(/\\r/g, ' ')
+      .replace(/\\t/g, ' ')
+      .replace(/\\"/g, '"')
+      .replace(/\\\//g, '/')
+      .replace(/\\\\/g, '\\');
+  }
+
+  private parseYearFromSnippet(text: string, pattern: RegExp): string {
+    const match = text.match(pattern);
+    return this.extractYearOnly(match?.[1] || match?.[0] || '');
+  }
+
+  private toLinesForHeuristic(text: string): string[] {
+    return String(text || '')
+      .split(/\n|\r/)
+      .map((line) => this.trimOrEmpty(line))
+      .filter((line) => Boolean(line) && line.length >= 2 && line.length <= 260)
+      .slice(0, 2500);
+  }
+
+  private normalizeLoose(value: string): string {
+    return String(value || '')
+      .normalize('NFKD')
+      .replace(/[^a-zA-Z0-9]+/g, ' ')
+      .toLowerCase()
+      .trim();
+  }
+
+  private isSectionMarker(normalizedLine: string, labels: string[]): boolean {
+    const normalized = this.normalizeLoose(normalizedLine);
+    return labels.some((label) => normalized === this.normalizeLoose(label));
+  }
+
+  private isLikelyPublicationTitle(value: string): boolean {
+    const cleaned = this.trimOrEmpty(value);
+    if (!cleaned) return false;
+    if (cleaned.length < 8) return false;
+    const lowered = cleaned.toLowerCase();
+    if (/(researchgate|linkedin|cookie|privacy|sign in|log in|register|join now)/i.test(lowered)) return false;
+    return /[A-Za-zÀ-ÖØ-öø-ÿ]/.test(cleaned);
+  }
+
+  private isLikelyHumanName(value: string): boolean {
+    const cleaned = this.trimOrEmpty(value);
+    if (!cleaned) return false;
+    if (cleaned.length < 4 || cleaned.length > 120) return false;
+    const parts = cleaned.split(/\s+/).filter(Boolean);
+    if (parts.length < 2 || parts.length > 5) return false;
+    return parts.every((part) => /^[A-Za-zÀ-ÖØ-öø-ÿ'.-]+$/.test(part));
+  }
+
+  private flattenJsonLdNodes(value: unknown): Array<Record<string, any>> {
+    if (!value) return [];
+    if (Array.isArray(value)) {
+      return value.flatMap((item) => this.flattenJsonLdNodes(item));
+    }
+    if (typeof value !== 'object') return [];
+    const record = value as Record<string, any>;
+    const current = [record];
+    const graph = Array.isArray(record['@graph']) ? record['@graph'].flatMap((item: unknown) => this.flattenJsonLdNodes(item)) : [];
+    return [...current, ...graph];
+  }
+
+  private isJsonLdType(node: Record<string, any>, expectedType: string): boolean {
+    const type = node?.['@type'];
+    const expected = expectedType.toLowerCase();
+    if (typeof type === 'string') {
+      return type.toLowerCase().includes(expected);
+    }
+    if (Array.isArray(type)) {
+      return type.some((item) => typeof item === 'string' && item.toLowerCase().includes(expected));
+    }
+    return false;
+  }
+
+  private extractEntityName(value: unknown): string {
+    if (!value) return '';
+    if (typeof value === 'string') {
+      return this.cleanHtmlText(value);
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const candidate = this.extractEntityName(item);
+        if (candidate) return candidate;
+      }
+      return '';
+    }
+    if (typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      return (
+        this.cleanHtmlText(this.firstString(record['name'])) ||
+        this.cleanHtmlText(this.firstString(record['legalName'])) ||
+        this.cleanHtmlText(this.firstString(record['title']))
+      );
+    }
+    return '';
+  }
+
+  private extractPublicationFromJsonLd(
+    node: Record<string, any>,
+    source: 'rg' | 'orcid' | 'linkedin' | 'manual'
+  ): CvPublicationInputDto | null {
+    const title =
+      this.cleanHtmlText(this.firstString(node['name'])) ||
+      this.cleanHtmlText(this.firstString(node['headline'])) ||
+      this.cleanHtmlText(this.firstString(node['title']));
+    if (!title) return null;
+
+    const venue =
+      this.extractEntityName(node['isPartOf']) ||
+      this.extractEntityName(node['publisher']) ||
+      this.cleanHtmlText(this.firstString(node['journal']));
+
+    const year = this.extractYearOnly(
+      this.cleanHtmlText(this.firstString(node['datePublished'])) || this.cleanHtmlText(this.firstString(node['dateCreated']))
+    );
+
+    const identifier = node['identifier'];
+    const doiFromIdentifier = this.extractDoiFromIdentifier(identifier);
+    const doi = this.normalizeDoi(doiFromIdentifier || this.cleanHtmlText(this.firstString(node['doi']) || ''));
+
+    const rawUrl = this.cleanHtmlText(this.firstString(node['url']) || this.firstString(node['sameAs']));
+    const url = rawUrl || (doi ? `https://doi.org/${doi}` : '');
+
+    return {
+      title,
+      venue: venue || undefined,
+      year: year || undefined,
+      doi: doi || undefined,
+      url: url || undefined,
+      source
+    };
+  }
+
+  private extractDoiFromIdentifier(identifier: unknown): string {
+    if (!identifier) return '';
+    if (typeof identifier === 'string') {
+      return this.normalizeDoi(identifier);
+    }
+    if (Array.isArray(identifier)) {
+      for (const item of identifier) {
+        const candidate = this.extractDoiFromIdentifier(item);
+        if (candidate) return candidate;
+      }
+      return '';
+    }
+    if (typeof identifier === 'object') {
+      const record = identifier as Record<string, unknown>;
+      const propertyId = this.trimOrEmpty(this.firstString(record['propertyID']) || '').toLowerCase();
+      const value =
+        this.trimOrEmpty(this.firstString(record['value']) || this.firstString(record['name']) || this.firstString(record['url']) || '');
+      if (propertyId.includes('doi')) {
+        return this.normalizeDoi(value);
+      }
+      return this.normalizeDoi(value);
+    }
+    return '';
+  }
+
+  private extractResearchGateLinkPublications(
+    html: string,
+    segment: 'publication' | 'project',
+    baseUrl: string
+  ): CvPublicationInputDto[] {
+    const matcher = new RegExp(
+      `<a[^>]*href=["']((?:https?:\\/\\/(?:www\\.)?researchgate\\.net)?\\/${segment}\\/[^"']+)["'][^>]*>([\\s\\S]*?)<\\/a>`,
+      'gi'
+    );
+    const output: CvPublicationInputDto[] = [];
+    let match: RegExpExecArray | null = null;
+
+    while ((match = matcher.exec(html)) !== null) {
+      const href = this.trimOrEmpty(match[1] || '');
+      const title = this.cleanHtmlText(match[2] || '');
+      if (!href || !title || title.length < 4) continue;
+      output.push({
+        title,
+        venue: segment === 'project' ? 'Project' : undefined,
+        url: this.resolveMaybeRelativeUrl(href, baseUrl),
+        source: 'rg'
+      });
+    }
+
+    return output;
+  }
+
+  private resolveMaybeRelativeUrl(pathOrUrl: string, baseUrl: string): string {
+    const value = this.trimOrEmpty(pathOrUrl);
+    if (!value) return '';
+    if (/^https?:\/\//i.test(value)) return value;
+    try {
+      return new URL(value, baseUrl).toString();
+    } catch (_error) {
+      return value;
+    }
+  }
+
+  private extractLinkedinNameFromTitle(value: string): string {
+    const cleaned = this
+      .cleanHtmlText(value)
+      .replace(/\|\s*linkedin.*$/i, '')
+      .replace(/-\s*linkedin.*$/i, '')
+      .trim();
+    if (!cleaned) return '';
+    const candidate = this.trimOrEmpty(cleaned.split(/\s+-\s+|\|/)[0] || cleaned);
+    if (!candidate || /linkedin/i.test(candidate)) return '';
+    if (this.isGenericSocialPageLabel(candidate)) return '';
+    return candidate;
+  }
+
+  private extractResearchGateNameFromTitle(value: string): string {
+    const cleaned = this
+      .cleanHtmlText(value)
+      .replace(/\|\s*researchgate.*$/i, '')
+      .replace(/-\s*researchgate.*$/i, '')
+      .trim();
+    if (!cleaned) return '';
+    const candidate = this.trimOrEmpty(cleaned.split(/\s+-\s+|\|/)[0] || cleaned);
+    if (!candidate || /researchgate/i.test(candidate)) return '';
+    if (this.isGenericSocialPageLabel(candidate)) return '';
+    return candidate;
+  }
+
+  private extractLinkedinHeadlineFromTitle(value: string): string {
+    const cleaned = this
+      .cleanHtmlText(value)
+      .replace(/\|\s*linkedin.*$/i, '')
+      .replace(/-\s*linkedin.*$/i, '')
+      .trim();
+    const parts = cleaned.split(/\s+-\s+/).map((item) => this.trimOrEmpty(item)).filter(Boolean);
+    if (parts.length <= 1) return '';
+    return parts.slice(1).join(' - ');
+  }
+
+  private extractLinkedinHeadlineFromDescription(value: string): string {
+    const cleaned = this.cleanHtmlText(value);
+    if (!cleaned) return '';
+    const lowered = cleaned.toLowerCase();
+    if (
+      lowered.includes('million+ members') ||
+      lowered.includes('manage your professional identity') ||
+      lowered.includes('build and engage with your professional network') ||
+      lowered.includes('access knowledge, insights and opportunities') ||
+      lowered.includes('plus de 750 millions de membres') ||
+      lowered.includes('gerez votre image professionnelle') ||
+      lowered.includes('constituez votre reseau professionnel') ||
+      lowered.includes('temporarily unavailable')
+    ) {
+      return '';
+    }
+    const atMatch = cleaned.match(/^(.+?)\s+at\s+(.+)$/i);
+    if (atMatch) return this.trimOrEmpty(atMatch[1]);
+    return cleaned.length > 140 ? `${cleaned.slice(0, 137)}...` : cleaned;
+  }
+
+  private isLikelyPersonFullName(value: string): boolean {
+    const cleaned = this.cleanHtmlText(value || '')
+      .replace(/\|.*$/, '')
+      .trim();
+    if (!cleaned) return false;
+    if (this.isGenericSocialPageLabel(cleaned)) return false;
+    const tokens = cleaned
+      .split(/\s+/)
+      .map((token) => token.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ'.-]/g, '').trim())
+      .filter((token) => token.length >= 2);
+    if (tokens.length < 2) return false;
+    return tokens.every((token) => !this.isReservedProfileToken(token));
+  }
+
+  private isGenericSocialPageLabel(value: string): boolean {
+    const label = this.normalizeLoose(this.cleanHtmlText(value || ''));
+    if (!label) return true;
+    return [
+      'sign up',
+      "s'inscrire",
+      'sinscrire',
+      'inscription',
+      'log in',
+      'login',
+      'connexion',
+      'se connecter',
+      'join linkedin',
+      'linkedin',
+      'researchgate',
+      'temporarily unavailable',
+      'service unavailable',
+      'access denied',
+      'home',
+      'feed'
+    ].map((item) => this.normalizeLoose(item)).includes(label);
+  }
+
+  private isLikelyLinkedinAuthWall(title: string, description: string, html: string): boolean {
+    const titleNorm = this.normalizeLoose(title || '');
+    const descNorm = this.normalizeLoose(description || '');
+    const textNorm = this.normalizeLoose(this.cleanHtmlText(html || ''));
+    if (titleNorm.includes('sign up') || titleNorm.includes('sinscrire')) return true;
+    if (titleNorm.includes('linkedin') && titleNorm.includes('join')) return true;
+    if (descNorm.includes('750 million') || descNorm.includes('plus de 750 millions')) return true;
+    if (textNorm.includes('auth wall desktop profile')) return true;
+    if (textNorm.includes('join linkedin') || textNorm.includes('already on linkedin')) return true;
+    if (textNorm.includes('acceptez') && textNorm.includes('cookies') && textNorm.includes('join linkedin')) return true;
+    return false;
+  }
+
+  private isLikelyResearchGateBlockedPage(title: string, html: string): boolean {
+    const titleNorm = this.normalizeLoose(title || '');
+    const textNorm = this.normalizeLoose(this.cleanHtmlText(html || ''));
+    if (titleNorm.includes('temporarily unavailable')) return true;
+    if (textNorm.includes('access denied') && textNorm.includes('error reference number 1020')) return true;
+    if (textNorm.includes('you do not have access to www researchgate net')) return true;
+    return false;
+  }
+
+  private assertLinkedinOauthConfigured(): void {
+    if (!appConfig.linkedinClientId || !appConfig.linkedinClientSecret || !appConfig.linkedinRedirectUri) {
+      throw new BadRequestException('linkedin_oauth_not_configured');
+    }
+  }
+
+  private createLinkedinOauthState(ownerId: string): { state: string; codeVerifier: string } {
+    const codeVerifier = this.createPkceVerifier();
+    const payload = `${ownerId}:${Date.now()}:${randomBytes(6).toString('hex')}`;
+    const signature = createHmac('sha256', appConfig.sessionSecret).update(payload).digest('hex');
+    const state = Buffer.from(`${payload}.${signature}`).toString('base64url');
+    return { state, codeVerifier };
+  }
+
+  private async consumeLinkedinOauthState(state: string): Promise<LinkedinOauthFlowState> {
+    const decoded = Buffer.from(state, 'base64url').toString('utf8');
+    const [payload, sig] = decoded.split('.');
+    if (!payload || !sig) {
+      throw new BadRequestException('Invalid state');
+    }
+    const expected = createHmac('sha256', appConfig.sessionSecret).update(payload).digest('hex');
+    if (expected !== sig) {
+      throw new BadRequestException('Invalid state signature');
+    }
+    const ownerId = payload.split(':')[0];
+    if (!ownerId) {
+      throw new BadRequestException('Invalid state payload');
+    }
+    const flow = await this.stateStore.consumeJson<LinkedinOauthFlowState>(this.linkedinOauthStateKey(state));
+    if (!flow) {
+      throw new BadRequestException('Invalid state session');
+    }
+    if (flow.ownerId !== ownerId) {
+      throw new BadRequestException('Invalid state owner');
+    }
+    if (Date.now() - flow.issuedAt > appConfig.oauthStateTtlMs) {
+      throw new BadRequestException('Expired state');
+    }
+    return flow;
+  }
+
+  private linkedinOauthStateKey(state: string): string {
+    return `${this.linkedinOauthStatePrefix}${state}`;
+  }
+
+  private createPkceVerifier(): string {
+    return randomBytes(64).toString('base64url');
+  }
+
+  private createPkceChallenge(verifier: string): string {
+    return createHash('sha256').update(verifier).digest('base64url');
+  }
+
+  private async exchangeLinkedinCodeForToken(
+    code: string,
+    codeVerifier: string
+  ): Promise<{ accessToken: string; scope?: string }> {
+    const body = new URLSearchParams();
+    body.set('grant_type', 'authorization_code');
+    body.set('code', code);
+    body.set('redirect_uri', appConfig.linkedinRedirectUri);
+    body.set('client_id', appConfig.linkedinClientId);
+    body.set('client_secret', appConfig.linkedinClientSecret);
+    if (appConfig.oauthPkceRequired) {
+      body.set('code_verifier', codeVerifier);
+    }
+
+    const response = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: body.toString()
+    });
+    const raw = await response.text();
+    if (!response.ok) {
+      this.logger.warn(`LinkedIn token exchange failed status=${response.status}`);
+      throw new BadRequestException('LinkedIn token exchange failed');
+    }
+
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(raw || '{}') as Record<string, unknown>;
+    } catch (_error) {
+      parsed = {};
+    }
+    const accessToken = this.trimOrEmpty(String(parsed['access_token'] || ''));
+    if (!accessToken) {
+      throw new BadRequestException('LinkedIn token exchange returned no access_token');
+    }
+
+    return {
+      accessToken,
+      scope: this.trimOrEmpty(String(parsed['scope'] || '')) || undefined
+    };
+  }
+
+  private async fetchLinkedinOauthProfile(accessToken: string): Promise<{
+    fullName?: string;
+    headline?: string;
+    email?: string;
+    linkedinUrl?: string;
+  }> {
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      'User-Agent': 'GG-Project-CV'
+    };
+
+    const output: { fullName?: string; headline?: string; email?: string; linkedinUrl?: string } = {};
+
+    try {
+      const response = await fetch('https://api.linkedin.com/v2/userinfo', { method: 'GET', headers });
+      if (response.ok) {
+        const json = (await response.json()) as Record<string, unknown>;
+        const name = this.trimOrEmpty(String(json['name'] || ''));
+        const given = this.trimOrEmpty(String(json['given_name'] || ''));
+        const family = this.trimOrEmpty(String(json['family_name'] || ''));
+        const composed = [given, family].filter(Boolean).join(' ').trim();
+        const email = this.trimOrEmpty(String(json['email'] || ''));
+        output.fullName = name || composed || output.fullName;
+        if (email && this.isLikelyEmailAddress(email)) {
+          output.email = email;
+        }
+      }
+    } catch (_error) {
+      // userinfo can fail if scope is limited; keep going with /v2/me fallback
+    }
+
+    try {
+      const response = await fetch(
+        'https://api.linkedin.com/v2/me?projection=(id,localizedFirstName,localizedLastName,vanityName,localizedHeadline,headline)',
+        { method: 'GET', headers }
+      );
+      if (response.ok) {
+        const json = (await response.json()) as Record<string, unknown>;
+        const first = this.trimOrEmpty(String(json['localizedFirstName'] || ''));
+        const last = this.trimOrEmpty(String(json['localizedLastName'] || ''));
+        const composed = [first, last].filter(Boolean).join(' ').trim();
+        if (!output.fullName && composed) {
+          output.fullName = composed;
+        }
+
+        const localizedHeadline = this.trimOrEmpty(String(json['localizedHeadline'] || ''));
+        if (localizedHeadline) {
+          output.headline = localizedHeadline;
+        }
+
+        const vanityName = this.trimOrEmpty(String(json['vanityName'] || ''));
+        const linkedinUrl = this.buildLinkedinProfileUrl(vanityName);
+        if (linkedinUrl) {
+          output.linkedinUrl = linkedinUrl;
+        }
+      }
+    } catch (_error) {
+      // best effort only
+    }
+
+    return output;
+  }
+
+  private buildLinkedinProfileUrl(vanityName: string): string {
+    if (vanityName) {
+      return `https://www.linkedin.com/in/${encodeURIComponent(vanityName)}`;
+    }
+    return '';
+  }
+
+  private isLikelyEmailAddress(value: string): boolean {
+    const email = this.trimOrEmpty(value || '');
+    if (!email) return false;
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i.test(email);
+  }
+
+  private extractAffiliationFromText(value: string): string {
+    const cleaned = this.cleanHtmlText(value);
+    if (!cleaned) return '';
+    const atMatch = cleaned.match(/\bat\s+([^.,;|]+)/i);
+    if (atMatch?.[1]) {
+      return this.trimOrEmpty(atMatch[1]);
+    }
+    const pipeParts = cleaned.split("|").map((item) => this.trimOrEmpty(item)).filter(Boolean);
+    if (pipeParts.length >= 2) {
+      return pipeParts[1];
+    }
+    return '';
+  }
+
+  private cleanHtmlText(value: string): string {
+    const text = this.decodeHtmlEntities(this.stripHtmlTags(String(value || '')));
+    return text
+      .replace(/\r/g, '\n')
+      .replace(/[ \t\f\v]+/g, ' ')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+  }
+
+  private stripHtmlTags(value: string): string {
+    return String(value || '')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/p>/gi, '\n')
+      .replace(/<\/div>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+  }
+
+  private decodeHtmlEntities(value: string): string {
+    return String(value || '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&#(\d+);/g, (_all, code) => String.fromCharCode(Number(code) || 32))
+      .replace(/&#x([0-9a-f]+);/gi, (_all, hex) => String.fromCharCode(parseInt(hex, 16) || 32));
+  }
+
+  private escapeRegex(value: string): string {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
   private getZipLib(): ZipLib {
     try {
       return require('fflate') as ZipLib;
@@ -1825,14 +3705,6 @@ export class CvService {
     return '';
   }
 
-  private resolveThesesLink(fullName: string): string {
-    const configured = this.trimOrEmpty(appConfig.cvThesesUrl || '');
-    if (configured) return configured;
-    const author = this.trimOrEmpty(fullName || this.resolveCvAuthorName());
-    if (!author) return '';
-    return `https://theses.fr/?q=${encodeURIComponent(author)}`;
-  }
-
   private getCached<T>(store: Map<string, CachedEntry<T>>, key: string): CachedEntry<T> | null {
     const cached = store.get(key);
     if (!cached) return null;
@@ -1859,6 +3731,35 @@ export class CvService {
       .trim()
       .replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')
       .toLowerCase();
+  }
+
+  private async purgeSourceCollections(
+    userId: string,
+    source: CvDataSource,
+    scopes: {
+      experiences?: boolean;
+      education?: boolean;
+      publications?: boolean;
+      skills?: boolean;
+    }
+  ): Promise<void> {
+    const ownerId = new Types.ObjectId(userId);
+    const tasks: Array<Promise<any>> = [];
+    if (scopes.experiences) {
+      tasks.push(this.cvExperienceModel.deleteMany({ userId: ownerId, source }).exec());
+    }
+    if (scopes.education) {
+      tasks.push(this.cvEducationModel.deleteMany({ userId: ownerId, source }).exec());
+    }
+    if (scopes.publications) {
+      tasks.push(this.cvPublicationModel.deleteMany({ userId: ownerId, source }).exec());
+    }
+    if (scopes.skills) {
+      tasks.push(this.cvSkillModel.deleteMany({ userId: ownerId, source }).exec());
+    }
+    if (tasks.length) {
+      await Promise.all(tasks);
+    }
   }
 
   private async replaceExperiences(userId: string, items: CvExperienceInputDto[]): Promise<void> {
@@ -2144,6 +4045,11 @@ export class CvService {
     return value.trim().toLowerCase();
   }
 
+  private isConfiguredOptionalValue(value: string): boolean {
+    const normalized = this.trimOrEmpty(value).toLowerCase();
+    return Boolean(normalized) && !['not_configured', 'not-configured', 'disabled', 'none', 'n/a', 'na'].includes(normalized);
+  }
+
   private trimOrEmpty(value?: string): string {
     return (value || '').trim();
   }
@@ -2154,11 +4060,29 @@ export class CvService {
     const githubUsername = this.trimOrEmpty(appConfig.cvGithubUsername || '');
     const linkedinUrl = this.trimOrEmpty(appConfig.cvLinkedinUrl || appConfig.contactPublicLinkedin || '');
     const researchGateUrl = this.trimOrEmpty(appConfig.cvResearchGateUrl || '');
+    const halUrl = this.trimOrEmpty(appConfig.cvHalUrl || '');
+    const thesesUrl = this.trimOrEmpty(appConfig.cvThesesUrl || '');
+    const wikidataUrl = this.trimOrEmpty(appConfig.cvWikidataUrl || (appConfig.cvWikidataId ? `https://www.wikidata.org/wiki/${appConfig.cvWikidataId}` : ''));
+    const universityProfileUrl = this.trimOrEmpty(appConfig.cvUniversityProfileUrl || '');
+    const lisaThesisUrl = this.trimOrEmpty(appConfig.cvLisaThesisUrl || '');
+    const nasaAdsUrl = this.trimOrEmpty(appConfig.cvNasaAdsUrl || '');
+    const inspireHepUrl = this.trimOrEmpty(appConfig.cvInspireHepUrl || '');
+    const googleScholarUrl = this.trimOrEmpty(appConfig.cvGoogleScholarUrl || '');
+    const arxivUrl = this.trimOrEmpty(appConfig.cvArxivUrl || '');
     return {
       linkedinUrl: linkedinUrl || undefined,
       researchGateUrl: researchGateUrl || undefined,
-      orcidUrl: orcidId ? `https://orcid.org/${orcidId}` : undefined,
-      githubUrl: configuredGithubUrl || (githubUsername ? `https://github.com/${githubUsername}` : undefined)
+      orcidUrl: orcidId ? `https://orcid.org/${orcidId}` : (this.trimOrEmpty(appConfig.cvOrcidUrl || '') || undefined),
+      githubUrl: configuredGithubUrl || (githubUsername ? `https://github.com/${githubUsername}` : undefined),
+      halUrl: halUrl || undefined,
+      thesesUrl: thesesUrl || undefined,
+      wikidataUrl: wikidataUrl || undefined,
+      universityProfileUrl: universityProfileUrl || undefined,
+      lisaThesisUrl: lisaThesisUrl || undefined,
+      nasaAdsUrl: nasaAdsUrl || undefined,
+      inspireHepUrl: inspireHepUrl || undefined,
+      googleScholarUrl: googleScholarUrl || undefined,
+      arxivUrl: arxivUrl || undefined
     };
   }
 
@@ -2171,18 +4095,18 @@ export class CvService {
   }
 
   private async resolveCvAuthorNameForPublic(): Promise<string> {
-    const configuredName = this.resolveCvAuthorName();
-    if (configuredName) {
-      return configuredName;
-    }
-
     const publicProfile = await this.cvProfileModel
       .findOne({ isPublic: true, fullName: { $ne: '' } })
       .sort({ updatedAt: -1, createdAt: -1 })
       .select({ fullName: 1 })
       .exec();
 
-    return this.trimOrEmpty(publicProfile?.fullName || '');
+    const publicName = this.trimOrEmpty(publicProfile?.fullName || '');
+    if (publicName) {
+      return publicName;
+    }
+
+    return this.resolveCvAuthorName();
   }
 
   private firstString(value: unknown): string {
@@ -2272,7 +4196,8 @@ export class CvService {
     profile: CvProfileDocument,
     field: 'fullName' | 'headline' | 'affiliation' | 'bio',
     value: string | undefined,
-    source: CvDataSource
+    source: CvDataSource,
+    forceOverride = false
   ) {
     const next = this.trimOrEmpty(value || '');
     if (!next) return;
@@ -2280,7 +4205,7 @@ export class CvService {
     const currentSource = profile.fieldSources?.[field] || 'manual';
     const currentValue = this.trimOrEmpty((profile[field] as string) || '');
 
-    if (!currentValue || this.canOverride(source, currentSource)) {
+    if (forceOverride || !currentValue || this.canOverride(source, currentSource)) {
       if (field === 'fullName') profile.fullName = next;
       if (field === 'headline') profile.headline = next;
       if (field === 'affiliation') profile.affiliation = next;
@@ -2305,26 +4230,33 @@ export class CvService {
       researchgate: profile.sourceSettings?.researchgate === true
     };
 
-    const [experiences, education, publications, skills] = await Promise.all([
+    const [experiences, education, publications, skills, owner] = await Promise.all([
       this.cvExperienceModel.find({ userId: profile.userId, ...(isPublic ? { hidden: { $ne: true } } : {}) }).sort({ startDate: -1, createdAt: -1 }).exec(),
       this.cvEducationModel.find({ userId: profile.userId, ...(isPublic ? { hidden: { $ne: true } } : {}) }).sort({ year: -1, createdAt: -1 }).exec(),
       this.cvPublicationModel.find({ userId: profile.userId, ...(isPublic ? { hidden: { $ne: true } } : {}) }).sort({ year: -1, createdAt: -1 }).exec(),
-      this.cvSkillModel.find({ userId: profile.userId, ...(isPublic ? { hidden: { $ne: true } } : {}) }).sort({ createdAt: -1 }).exec()
+      this.cvSkillModel.find({ userId: profile.userId, ...(isPublic ? { hidden: { $ne: true } } : {}) }).sort({ createdAt: -1 }).exec(),
+      this.usersService.findById(userId)
     ]);
 
     const isContactVisible = !isPublic || sectionsVisibility.contact;
-    const fallbackOrcidId = isPublic ? this.safeNormalizeOrcidId(appConfig.cvOrcidId) : '';
-    const resolvedOrcidId = profile.links?.orcidId || fallbackOrcidId || undefined;
+    const ownerLinks = this.usersService.buildPublicProfileLinks(owner);
+    const configuredExternalLinks = this.resolveExternalLinks();
+    const resolvedOrcidId = profile.links?.orcidId || undefined;
     const resolvedOrcidUrl = profile.links?.orcidUrl || (resolvedOrcidId ? `https://orcid.org/${resolvedOrcidId}` : undefined);
     const resolvedLinkedin =
-      profile.links?.linkedinUrl ||
-      (isPublic ? this.trimOrEmpty(appConfig.cvLinkedinUrl || appConfig.contactPublicLinkedin || '') : '');
-    const resolvedResearchGate = profile.links?.researchGateUrl || (isPublic ? this.trimOrEmpty(appConfig.cvResearchGateUrl || '') : '');
-    const resolvedGithub = profile.links?.githubUrl || (isPublic ? this.resolveExternalLinks().githubUrl || '' : '');
-    const resolvedPdfUrl = this.trimOrEmpty(appConfig.cvPdfPath || '') || undefined;
-    const configuredSubtitle = isPublic ? this.trimOrEmpty(appConfig.cvSubtitle || '') : '';
-    const configuredLocation = isPublic ? this.trimOrEmpty(appConfig.cvLocation || '') : '';
-    const configuredContactSummary = isPublic ? this.trimOrEmpty(appConfig.cvContactSummary || '') : '';
+      this.trimOrEmpty(configuredExternalLinks.linkedinUrl || '') || profile.links?.linkedinUrl || this.trimOrEmpty(ownerLinks.linkedin || '');
+    const resolvedResearchGate =
+      this.trimOrEmpty(configuredExternalLinks.researchGateUrl || '') ||
+      profile.links?.researchGateUrl ||
+      this.trimOrEmpty(ownerLinks.researchGate || '');
+    const resolvedGithub =
+      this.trimOrEmpty(configuredExternalLinks.githubUrl || '') || profile.links?.githubUrl || this.trimOrEmpty(ownerLinks.github || '');
+    const helperPhotoUrl = this.trimOrEmpty(this.readStoredHelperProfile(profile)?.identity?.photoUrl || '');
+    const resolvedProfileImageUrl = helperPhotoUrl || this.trimOrEmpty(owner.avatarUrl || '') || undefined;
+    const resolvedPdfUrl = isPublic ? (this.trimOrEmpty(appConfig.cvPdfPath || '') || undefined) : undefined;
+    const resolvedSubtitle = this.trimOrEmpty(profile.headline || '');
+    const resolvedLocation = this.trimOrEmpty(profile.affiliation || '');
+    const resolvedContactSummary = this.trimOrEmpty(profile.bio || '');
 
     const dto: any = {
       id: profile._id.toString(),
@@ -2332,9 +4264,10 @@ export class CvService {
       slug: profile.slug,
       isPublic: profile.isPublic,
       fullName: profile.fullName,
-      subtitle: configuredSubtitle || undefined,
+      subtitle: resolvedSubtitle || undefined,
+      profileImageUrl: resolvedProfileImageUrl,
       headline: profile.headline || undefined,
-      location: configuredLocation || undefined,
+      location: resolvedLocation || undefined,
       affiliation: profile.affiliation || undefined,
       bio: profile.bio || undefined,
       language: this.normalizeLanguage(profile.language || PUBLIC_CV_DEFAULT_LANGUAGE),
@@ -2348,7 +4281,7 @@ export class CvService {
         email: isContactVisible ? profile.links?.email || undefined : undefined
       },
       contactSummary: isContactVisible
-        ? configuredContactSummary || profile.links?.email || undefined
+        ? resolvedContactSummary || profile.links?.email || undefined
         : undefined,
       sourceSettings,
       sectionsVisibility,
