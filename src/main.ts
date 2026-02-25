@@ -12,9 +12,14 @@ import {
   rateLimitMiddleware,
   securityHeadersMiddleware
 } from './common/security.middleware';
+import { ErrorLogService } from './common/error-log.service';
+
+let processErrorHandlersRegistered = false;
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  const errorLogs = app.get(ErrorLogService);
+  registerProcessErrorHandlers(errorLogs);
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.disable('x-powered-by');
 
@@ -100,3 +105,47 @@ async function bootstrap() {
 }
 
 bootstrap();
+
+const registerProcessErrorHandlers = (errorLogs: ErrorLogService): void => {
+  if (processErrorHandlersRegistered) {
+    return;
+  }
+  processErrorHandlersRegistered = true;
+
+  process.on('uncaughtExceptionMonitor', (error) => {
+    errorLogs.append({
+      source: 'process',
+      message: error?.message || 'uncaughtException',
+      name: error?.name || 'Error',
+      stack: error?.stack
+    });
+  });
+
+  process.on('unhandledRejection', (reason) => {
+    if (reason instanceof Error) {
+      errorLogs.append({
+        source: 'process',
+        message: reason.message || 'unhandledRejection',
+        name: reason.name,
+        stack: reason.stack
+      });
+      return;
+    }
+
+    const message =
+      typeof reason === 'string'
+        ? reason
+        : (() => {
+            try {
+              return JSON.stringify(reason);
+            } catch {
+              return String(reason);
+            }
+          })();
+
+    errorLogs.append({
+      source: 'process',
+      message: message || 'unhandledRejection'
+    });
+  });
+};

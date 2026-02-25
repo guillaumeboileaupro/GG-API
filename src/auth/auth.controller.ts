@@ -19,7 +19,8 @@ import {
 import { JwtPayload } from './jwt.strategy';
 
 const REFRESH_COOKIE = 'pc_rt';
-const REFRESH_COOKIE_PATH = '/auth/refresh';
+const REFRESH_COOKIE_PATH = '/';
+const LEGACY_REFRESH_COOKIE_PATH = '/auth/refresh';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -161,22 +162,19 @@ export class AuthController {
     if (!refreshToken) {
       return;
     }
+
+    const options = this.refreshCookieBaseOptions(req);
+    this.clearRefreshCookieByPath(req, res, LEGACY_REFRESH_COOKIE_PATH);
     res.cookie(REFRESH_COOKIE, refreshToken, {
-      httpOnly: true,
-      secure: this.isSecureCookie(req),
-      sameSite: 'strict',
+      ...options,
       maxAge: appConfig.refreshExpiresIn * 1000,
       path: REFRESH_COOKIE_PATH
     });
   }
 
   private clearRefreshCookie(req: Request, res: Response): void {
-    res.clearCookie(REFRESH_COOKIE, {
-      httpOnly: true,
-      secure: this.isSecureCookie(req),
-      sameSite: 'strict',
-      path: REFRESH_COOKIE_PATH
-    });
+    this.clearRefreshCookieByPath(req, res, REFRESH_COOKIE_PATH);
+    this.clearRefreshCookieByPath(req, res, LEGACY_REFRESH_COOKIE_PATH);
   }
 
   private extractRefreshToken(req: Request): string | null {
@@ -205,5 +203,20 @@ export class AuthController {
     }
     const proto = raw.split(',')[0]?.trim().toLowerCase();
     return proto === 'https';
+  }
+
+  private refreshCookieBaseOptions(req: Request): { httpOnly: true; secure: boolean; sameSite: 'strict' } {
+    return {
+      httpOnly: true,
+      secure: this.isSecureCookie(req),
+      sameSite: 'strict'
+    };
+  }
+
+  private clearRefreshCookieByPath(req: Request, res: Response, path: string): void {
+    res.clearCookie(REFRESH_COOKIE, {
+      ...this.refreshCookieBaseOptions(req),
+      path
+    });
   }
 }
