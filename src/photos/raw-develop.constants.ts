@@ -2,15 +2,29 @@ export const RAW_EXTENSIONS = [
   'dng',
   'cr2',
   'cr3',
+  'crw',
   'nef',
+  'nrw',
   'arw',
+  'sr2',
+  'srf',
   'raf',
   'orf',
   'rw2',
+  'rwl',
   'pef',
+  'ptx',
   'srw',
   '3fr',
-  'iiq'
+  'fff',
+  'iiq',
+  'x3f',
+  'bay',
+  'kdc',
+  'mdc',
+  'mos',
+  'mef',
+  'erf'
 ];
 
 export const RAW_DEFAULT_SETTINGS = {

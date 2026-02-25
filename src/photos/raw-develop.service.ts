@@ -9,7 +9,6 @@ import { Model, Types } from 'mongoose';
 import { promises as fs } from 'fs';
 import { Readable } from 'stream';
 import * as sharp from 'sharp';
-import { resolveStoragePath } from '../common/storage-path';
 import { PhotosService } from './photos.service';
 import {
   RawDevelopSettings,
@@ -93,7 +92,7 @@ export class RawDevelopService {
       : await this.getSettings(userId, assetId);
 
     const file = await this.photosService.getDriveFileForPhoto(userId, photo);
-    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
+    const filePath = await this.photosService.resolveReadablePathForFile(file);
     try {
       await fs.access(filePath);
     } catch {
@@ -150,7 +149,7 @@ export class RawDevelopService {
     }
 
     const file = await this.photosService.getDriveFileForPhoto(userId, photo);
-    const filePath = resolveStoragePath(file.storageKey, file.volumeId);
+    const filePath = await this.photosService.resolveReadablePathForFile(file);
     try {
       await fs.access(filePath);
     } catch {

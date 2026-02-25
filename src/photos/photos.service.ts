@@ -24,6 +24,7 @@ import { AlbumsService } from '../albums/albums.service';
 import { Photo, PhotoDocument } from './schemas/photo.schema';
 import { THUMBNAIL_QUEUE } from './photos.constants';
 import { PhotoAiKeywordScore, PhotoAiService } from './photo-ai.service';
+import { RAW_EXTENSIONS } from './raw-develop.constants';
 
 const IMAGE_EXTENSIONS = new Set([
   'jpg',
@@ -37,19 +38,9 @@ const IMAGE_EXTENSIONS = new Set([
   'heic',
   'heif',
   'avif',
-  'dng',
-  'cr2',
-  'cr3',
-  'nef',
-  'arw',
-  'raf',
-  'orf',
-  'rw2',
-  'pef',
-  'srw',
-  '3fr',
-  'iiq'
+  ...RAW_EXTENSIONS
 ]);
+const RAW_EXTENSION_SET = new Set(RAW_EXTENSIONS);
 
 const SKIP_SCAN_DIRS = new Set([
   'thumbnails',
@@ -163,9 +154,16 @@ export class PhotosService {
     });
 
     const buffer = await fs.readFile(file.path);
-    const metadata = await sharp(buffer).metadata();
-    const width = metadata.width ?? undefined;
-    const height = metadata.height ?? undefined;
+    let width: number | undefined;
+    let height: number | undefined;
+    try {
+      const metadata = await sharp(buffer, { limitInputPixels: false }).metadata();
+      width = metadata.width ?? undefined;
+      height = metadata.height ?? undefined;
+    } catch {
+      width = undefined;
+      height = undefined;
+    }
 
     let exif: Record<string, unknown> | undefined;
     let takenAt: string | undefined;
@@ -245,6 +243,11 @@ export class PhotosService {
 
   async getDriveFileForPhoto(ownerId: string, photo: PhotoDocument): Promise<FileDocument> {
     return this.driveService.findOwnedById(ownerId, photo.fileId.toString());
+  }
+
+  async resolveReadablePathForFile(file: FileDocument): Promise<string> {
+    const readable = await this.driveService.resolveReadableStoragePath(file.storageKey, file.volumeId);
+    return readable.fullPath;
   }
 
   async getMetadata(ownerId: string, photoId: string): Promise<PhotoDto> {
@@ -676,11 +679,64 @@ export class PhotosService {
   }
 
   private async generateThumbnail(filePath: string, thumbnailPath: string) {
-    await sharp(filePath, { limitInputPixels: false })
-      .rotate()
-      .resize({ width: THUMBNAIL_MAX_EDGE, height: THUMBNAIL_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
-      .jpeg({ quality: THUMBNAIL_JPEG_QUALITY, chromaSubsampling: '4:4:4' })
-      .toFile(thumbnailPath);
+    try {
+      await sharp(filePath, { limitInputPixels: false })
+        .rotate()
+        .resize({ width: THUMBNAIL_MAX_EDGE, height: THUMBNAIL_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: THUMBNAIL_JPEG_QUALITY, chromaSubsampling: '4:4:4' })
+        .toFile(thumbnailPath);
+      return;
+    } catch {
+      const embeddedPreview = await this.extractEmbeddedJpegPreview(filePath);
+      if (!embeddedPreview) throw new BadRequestException('Thumbnail generation failed');
+      await sharp(embeddedPreview, { limitInputPixels: false })
+        .rotate()
+        .resize({ width: THUMBNAIL_MAX_EDGE, height: THUMBNAIL_MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: THUMBNAIL_JPEG_QUALITY, chromaSubsampling: '4:4:4' })
+        .toFile(thumbnailPath);
+    }
+  }
+
+  private async extractEmbeddedJpegPreview(filePath: string): Promise<Buffer | null> {
+    let source: Buffer;
+    try {
+      source = await fs.readFile(filePath);
+    } catch {
+      return null;
+    }
+    if (source.length < 4) return null;
+
+    const jpegStart = Buffer.from([0xff, 0xd8]);
+    const jpegEnd = Buffer.from([0xff, 0xd9]);
+    const candidates: Array<{ start: number; end: number; length: number }> = [];
+    let searchFrom = 0;
+    while (searchFrom < source.length - 2) {
+      const start = source.indexOf(jpegStart, searchFrom);
+      if (start < 0) break;
+      const endMarker = source.indexOf(jpegEnd, start + 2);
+      if (endMarker < 0) break;
+      const end = endMarker + 2;
+      const length = end - start;
+      if (length >= 64 * 1024) {
+        candidates.push({ start, end, length });
+      }
+      searchFrom = start + 2;
+    }
+    if (!candidates.length) return null;
+
+    candidates.sort((a, b) => b.length - a.length);
+    for (const candidate of candidates.slice(0, 8)) {
+      const extracted = source.subarray(candidate.start, candidate.end);
+      try {
+        const metadata = await sharp(extracted, { limitInputPixels: false }).metadata();
+        if ((metadata.width ?? 0) > 0 && (metadata.height ?? 0) > 0) {
+          return Buffer.from(extracted);
+        }
+      } catch {
+        continue;
+      }
+    }
+    return null;
   }
 
   private async syncFavoriteAlbum(ownerId: string, photoId: string, favorite: boolean) {
@@ -807,6 +863,7 @@ export class PhotosService {
 
   private mimeTypeFromExtension(ext: string): string {
     const normalized = ext.toLowerCase();
+    if (RAW_EXTENSION_SET.has(normalized)) return 'application/octet-stream';
     if (normalized === 'png') return 'image/png';
     if (normalized === 'gif') return 'image/gif';
     if (normalized === 'webp') return 'image/webp';

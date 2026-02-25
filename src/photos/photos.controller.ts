@@ -31,6 +31,7 @@ import { AnalyzePhotoAiDto, PhotoAiSearchQueryDto } from './dto/photo-ai.dto';
 import { PhotoTimelineQueryDto } from './dto/photo-timeline.dto';
 import { UpdatePhotoDto } from './dto/update-photo.dto';
 import { PhotoAiAnalyzeResponse, PhotoAiSearchResponse, PhotosService } from './photos.service';
+import { RAW_EXTENSIONS } from './raw-develop.constants';
 
 type VolumeRequest = {
   body?: { volumeId?: string };
@@ -42,6 +43,21 @@ const resolveVolumeFromRequest = (req: VolumeRequest) => {
   const volumeId = Array.isArray(raw) ? raw[0] : raw;
   return resolveStorageVolume(typeof volumeId === 'string' ? volumeId : undefined);
 };
+
+const ACCEPTED_UPLOAD_EXTENSIONS = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'gif',
+  'webp',
+  'bmp',
+  'tif',
+  'tiff',
+  'heic',
+  'heif',
+  'avif',
+  ...RAW_EXTENSIONS
+]);
 
 @ApiTags('photos')
 @ApiBearerAuth()
@@ -90,6 +106,11 @@ export class PhotosController {
       }),
       fileFilter: (req, file, cb) => {
         if (file.mimetype?.startsWith('image/') && file.mimetype !== 'image/svg+xml') {
+          cb(null, true);
+          return;
+        }
+        const extension = extname(file.originalname || '').toLowerCase().replace('.', '');
+        if (extension && ACCEPTED_UPLOAD_EXTENSIONS.has(extension)) {
           cb(null, true);
           return;
         }
