@@ -8,6 +8,8 @@ import { AdminOnlyGuard } from '../common/admin.guard';
 import { User, UserSchema } from '../users/schemas/user.schema';
 import { Group, GroupSchema } from '../groups/schemas/group.schema';
 import { AclRule, AclRuleSchema } from './schemas/acl-rule.schema';
+import { AdminMakeLogsService } from './admin-make-logs.service';
+import { AdminErrorLogsService } from './admin-error-logs.service';
 
 @Module({
   imports: [
@@ -19,6 +21,6 @@ import { AclRule, AclRuleSchema } from './schemas/acl-rule.schema';
     AclRulesModule
   ],
   controllers: [AdminController],
-  providers: [AdminUsersService, AdminGroupsService, AdminOnlyGuard]
+  providers: [AdminUsersService, AdminGroupsService, AdminMakeLogsService, AdminErrorLogsService, AdminOnlyGuard]
 })
 export class AdminModule {}

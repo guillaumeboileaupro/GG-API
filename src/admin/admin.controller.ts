@@ -1,19 +1,37 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Res,
+  StreamableFile,
+  UseGuards
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import { Response } from 'express';
+import { gzipSync } from 'zlib';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { AdminOnlyGuard } from '../common/admin.guard';
 import { AdminUsersService } from './admin-users.service';
 import { AdminGroupsService } from './admin-groups.service';
 import { AclRulesService } from './acl-rules.service';
+import { AdminMakeLogsService, AdminMakeLogStatus } from './admin-make-logs.service';
+import { AdminErrorLogsService } from './admin-error-logs.service';
 import { AdminUserCreateDto, AdminUserUpdateDto } from './dto/admin-user.dto';
 import { AdminGroupCreateDto, AdminGroupUpdateDto, AdminGroupMembersDto } from './dto/admin-group.dto';
 import { AdminAclCreateDto, AdminAclUpdateDto } from './dto/admin-acl.dto';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { Group, GroupDocument } from '../groups/schemas/group.schema';
 import { AclRule, AclRuleDocument } from './schemas/acl-rule.schema';
+import { CentralErrorLogSource } from '../common/error-log.service';
 
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -24,6 +42,8 @@ export class AdminController {
     private readonly users: AdminUsersService,
     private readonly groups: AdminGroupsService,
     private readonly acl: AclRulesService,
+    private readonly makeLogs: AdminMakeLogsService,
+    private readonly errorLogs: AdminErrorLogsService,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(Group.name) private readonly groupModel: Model<GroupDocument>,
     @InjectModel(AclRule.name) private readonly aclModel: Model<AclRuleDocument>
@@ -123,6 +143,146 @@ export class AdminController {
     return { ok: true };
   }
 
+  @Get('make-logs')
+  async listMakeLogs(
+    @Query('limit') limit?: string,
+    @Query('status') status?: string,
+    @Query('target') target?: string,
+    @Query('q') q?: string
+  ) {
+    const parsedLimit = Number.parseInt(limit || '', 10);
+    const parsedStatus: AdminMakeLogStatus | undefined = this.parseMakeLogStatus(status);
+
+    return this.makeLogs.list({
+      limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+      status: parsedStatus,
+      target: (target || '').trim() || undefined,
+      q: (q || '').trim() || undefined
+    });
+  }
+
+  @Get('make-logs/export')
+  async exportMakeLogs(
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @Query('status') status: string | undefined,
+    @Query('target') target: string | undefined,
+    @Query('q') q: string | undefined,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    const parsedStatus = this.parseMakeLogStatus(status);
+    const fromTs = this.parseDateFilter(from, 'from', false);
+    const toTs = this.parseDateFilter(to, 'to', true);
+    if (Number.isFinite(fromTs) && Number.isFinite(toTs) && Number(fromTs) > Number(toTs)) {
+      throw new BadRequestException(`'from' must be lower or equal to 'to'`);
+    }
+
+    const exportedAt = new Date().toISOString();
+    const data = this.makeLogs.listAll({
+      status: parsedStatus,
+      target: (target || '').trim() || undefined,
+      q: (q || '').trim() || undefined,
+      fromTs: Number.isFinite(fromTs) ? Number(fromTs) : undefined,
+      toTs: Number.isFinite(toTs) ? Number(toTs) : undefined
+    });
+
+    const payload = {
+      exportedAt,
+      from: Number.isFinite(fromTs) ? new Date(Number(fromTs)).toISOString() : null,
+      to: Number.isFinite(toTs) ? new Date(Number(toTs)).toISOString() : null,
+      logFile: data.logFile,
+      total: data.total,
+      items: data.items
+    };
+
+    const content = JSON.stringify(payload, null, 2);
+    const compressed = gzipSync(Buffer.from(content, 'utf8'));
+    const filename = this.buildMakeLogsExportFilename(fromTs, toTs);
+    const safeFilename = sanitizeContentDispositionFilename(filename);
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    );
+    return new StreamableFile(compressed);
+  }
+
+  @Get('error-logs')
+  async listErrorLogs(
+    @Query('limit') limit?: string,
+    @Query('source') source?: string,
+    @Query('statusCode') statusCode?: string,
+    @Query('q') q?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string
+  ) {
+    const parsedLimit = Number.parseInt(limit || '', 10);
+    const parsedStatusCode = Number.parseInt(statusCode || '', 10);
+    const parsedSource = this.parseErrorSource(source);
+    const fromTs = this.parseDateFilter(from, 'from', false);
+    const toTs = this.parseDateFilter(to, 'to', true);
+
+    if (Number.isFinite(fromTs) && Number.isFinite(toTs) && Number(fromTs) > Number(toTs)) {
+      throw new BadRequestException(`'from' must be lower or equal to 'to'`);
+    }
+
+    return this.errorLogs.list({
+      limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+      source: parsedSource,
+      statusCode: Number.isFinite(parsedStatusCode) ? parsedStatusCode : undefined,
+      q: (q || '').trim() || undefined,
+      fromTs: Number.isFinite(fromTs) ? Number(fromTs) : undefined,
+      toTs: Number.isFinite(toTs) ? Number(toTs) : undefined
+    });
+  }
+
+  @Get('error-logs/export')
+  async exportErrorLogs(
+    @Query('source') source: string | undefined,
+    @Query('statusCode') statusCode: string | undefined,
+    @Query('q') q: string | undefined,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    const parsedStatusCode = Number.parseInt(statusCode || '', 10);
+    const parsedSource = this.parseErrorSource(source);
+    const fromTs = this.parseDateFilter(from, 'from', false);
+    const toTs = this.parseDateFilter(to, 'to', true);
+    if (Number.isFinite(fromTs) && Number.isFinite(toTs) && Number(fromTs) > Number(toTs)) {
+      throw new BadRequestException(`'from' must be lower or equal to 'to'`);
+    }
+
+    const exportedAt = new Date().toISOString();
+    const data = this.errorLogs.listAll({
+      source: parsedSource,
+      statusCode: Number.isFinite(parsedStatusCode) ? parsedStatusCode : undefined,
+      q: (q || '').trim() || undefined,
+      fromTs: Number.isFinite(fromTs) ? Number(fromTs) : undefined,
+      toTs: Number.isFinite(toTs) ? Number(toTs) : undefined
+    });
+
+    const payload = {
+      exportedAt,
+      from: Number.isFinite(fromTs) ? new Date(Number(fromTs)).toISOString() : null,
+      to: Number.isFinite(toTs) ? new Date(Number(toTs)).toISOString() : null,
+      logFile: data.logFile,
+      total: data.total,
+      items: data.items
+    };
+
+    const content = JSON.stringify(payload, null, 2);
+    const compressed = gzipSync(Buffer.from(content, 'utf8'));
+    const filename = this.buildErrorLogsExportFilename(fromTs, toTs);
+    const safeFilename = sanitizeContentDispositionFilename(filename);
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    );
+    return new StreamableFile(compressed);
+  }
+
   private toAclDto(rule: AclRuleDocument) {
     return {
       id: rule._id.toString(),
@@ -134,4 +294,62 @@ export class AdminController {
       createdAt: rule.createdAt?.toISOString()
     };
   }
+
+  private parseMakeLogStatus(status?: string): AdminMakeLogStatus | undefined {
+    return status === 'success' || status === 'failure' ? status : undefined;
+  }
+
+  private parseErrorSource(source?: string): CentralErrorLogSource | undefined {
+    return source === 'http' || source === 'process' ? source : undefined;
+  }
+
+  private parseDateFilter(rawValue: string | undefined, name: 'from' | 'to', endOfDay: boolean): number | undefined {
+    const value = (rawValue || '').trim();
+    if (!value) {
+      return undefined;
+    }
+
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const iso = endOfDay ? `${value}T23:59:59.999Z` : `${value}T00:00:00.000Z`;
+      const ts = Date.parse(iso);
+      if (Number.isFinite(ts)) {
+        return ts;
+      }
+      throw new BadRequestException(`Invalid '${name}' date value`);
+    }
+
+    const ts = Date.parse(value);
+    if (Number.isFinite(ts)) {
+      return ts;
+    }
+    throw new BadRequestException(`Invalid '${name}' date value`);
+  }
+
+  private buildMakeLogsExportFilename(fromTs?: number, toTs?: number): string {
+    if (!Number.isFinite(fromTs) && !Number.isFinite(toTs)) {
+      return 'make-logs-all.json.gz';
+    }
+    const fromPart = Number.isFinite(fromTs) ? this.toFilenameDateToken(Number(fromTs)) : 'min';
+    const toPart = Number.isFinite(toTs) ? this.toFilenameDateToken(Number(toTs)) : 'max';
+    return `make-logs-${fromPart}-to-${toPart}.json.gz`;
+  }
+
+  private buildErrorLogsExportFilename(fromTs?: number, toTs?: number): string {
+    if (!Number.isFinite(fromTs) && !Number.isFinite(toTs)) {
+      return 'error-logs-all.json.gz';
+    }
+    const fromPart = Number.isFinite(fromTs) ? this.toFilenameDateToken(Number(fromTs)) : 'min';
+    const toPart = Number.isFinite(toTs) ? this.toFilenameDateToken(Number(toTs)) : 'max';
+    return `error-logs-${fromPart}-to-${toPart}.json.gz`;
+  }
+
+  private toFilenameDateToken(ts: number): string {
+    return new Date(ts).toISOString().replace(/[:-]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  }
 }
+
+const sanitizeContentDispositionFilename = (name: string): string =>
+  (name || 'download')
+    .replace(/[\r\n"]/g, '_')
+    .replace(/[\u0000-\u001f]/g, '_')
+    .trim() || 'download';
