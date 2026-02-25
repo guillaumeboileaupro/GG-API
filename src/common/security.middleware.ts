@@ -46,7 +46,9 @@ const csrfExemptPath = [
   /^\/auth\/google\/callback$/,
   /^\/contacts\/google\/callback$/,
   /^\/mail\/google\/callback$/,
-  /^\/cv\/linkedin\/callback$/
+  /^\/cv\/linkedin\/callback$/,
+  /^\/photos\/[^/]+\/raw\/render$/,
+  /^\/photos\/[^/]+\/raw\/export$/
 ];
 
 export const securityHeadersMiddleware = (_req: Request, res: Response, next: NextFunction): void => {
