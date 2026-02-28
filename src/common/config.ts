@@ -33,6 +33,33 @@ const parseOrigins = (value: string): string[] =>
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+const parseDurationSeconds = (value: string | undefined, fallbackSeconds: number): number => {
+  const raw = (value || "").trim().toLowerCase();
+  if (!raw) return fallbackSeconds;
+
+  const match = raw.match(/^(\d+)\s*(ms|s|m|h|d)?$/i);
+  if (!match) return fallbackSeconds;
+
+  const amount = parseInt(match[1], 10);
+  const unit = (match[2] || "s").toLowerCase();
+  if (!Number.isFinite(amount) || amount < 0) return fallbackSeconds;
+
+  if (unit === "ms") {
+    return Math.max(1, Math.floor(amount / 1000));
+  }
+
+  const factorByUnit: Record<string, number> = {
+    s: 1,
+    m: 60,
+    h: 3600,
+    d: 86400
+  };
+
+  const factor = factorByUnit[unit];
+  if (!factor) return fallbackSeconds;
+  return amount * factor;
+};
+
 const isLocalOrigin = (value: string): boolean => {
   const normalized = (value || "").trim().toLowerCase();
   if (!normalized) return false;
@@ -100,12 +127,11 @@ export const appConfig = {
   trustProxy: toBool(process.env.TRUST_PROXY, true),
   mongoUri: sanitizeMongoUri(process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/personal_cloud"),
   jwtSecret: process.env.JWT_SECRET ?? "",
-  // Use numeric seconds to avoid jwt library treating a string as milliseconds.
-  jwtExpiresIn: parseInt(process.env.JWT_EXPIRES_IN ?? "86400", 10),
+  // Accept both raw seconds ("900") and duration strings ("15m", "24h").
+  jwtExpiresIn: parseDurationSeconds(process.env.JWT_EXPIRES_IN, 86400),
   refreshSecret:
     process.env.JWT_REFRESH_SECRET ?? process.env.REFRESH_SECRET ?? "",
-  // Same here: keep refresh duration in seconds.
-  refreshExpiresIn: parseInt(process.env.REFRESH_EXPIRES_IN ?? "604800", 10),
+  refreshExpiresIn: parseDurationSeconds(process.env.REFRESH_EXPIRES_IN, 604800),
   sessionSecret: process.env.SESSION_SECRET ?? "",
   jwtIssuer: process.env.JWT_ISSUER ?? "gg-project-api",
   jwtAudience: process.env.JWT_AUDIENCE ?? "gg-project-web",
