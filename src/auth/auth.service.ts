@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, OnModuleInit, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, OnModuleInit, Optional, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -14,6 +14,7 @@ import {
 } from 'personal-cloud-shared';
 import { appConfig } from '../common/config';
 import { EphemeralStateService } from '../common/ephemeral-state.service';
+import { SecurityEventService } from '../common/security-event.service';
 import { UsersService } from '../users/users.service';
 import { UserDocument } from '../users/schemas/user.schema';
 import { RefreshToken, RefreshTokenDocument } from './schemas/refresh-token.schema';
@@ -42,7 +43,8 @@ export class AuthService implements OnModuleInit {
     private readonly jwtService: JwtService,
     @InjectModel(RefreshToken.name) private readonly refreshModel: Model<RefreshTokenDocument>,
     @InjectModel(UserSession.name) private readonly sessionModel: Model<UserSessionDocument>,
-    private readonly stateStore: EphemeralStateService
+    private readonly stateStore: EphemeralStateService,
+    @Optional() private readonly securityEvents?: SecurityEventService
   ) {}
 
   async onModuleInit() {
@@ -78,7 +80,7 @@ export class AuthService implements OnModuleInit {
   }
 
   
-  async register(payload: RegisterPayload, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
+  async register(payload: RegisterPayload, meta?: { userAgent?: string; ip?: string; requestId?: string }): Promise<AuthSessionDto> {
     const existingUser = await this.usersService.findByEmail(payload.email);
     if (existingUser) {
       // Si l'utilisateur existe déjà et que le mot de passe correspond, on renvoie simplement une session.
@@ -104,22 +106,60 @@ export class AuthService implements OnModuleInit {
   
   async login(
     body: LoginRequestDto & { otpCode?: string },
-    meta?: { userAgent?: string; ip?: string }
+    meta?: { userAgent?: string; ip?: string; requestId?: string }
   ): Promise<AuthSessionDto> {
     const { email, password } = body;
     const user = await this.usersService.findByEmail(email);
     if (!user) {
       this.logger.warn(`Login failed: unknown email (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
+      await this.recordAuthFailure(
+        'auth_login_failed',
+        `Login failed: unknown email (${this.safeEmail(email)})`,
+        meta,
+        this.safeEmail(email)
+      );
       throw new UnauthorizedException('Invalid credentials');
     }
     if (user.isActive === false) {
       this.logger.warn(`Login blocked: disabled account (${this.safeEmail(email)})`);
+      await this.recordSecurityEvent({
+        type: 'auth_login_blocked_disabled_account',
+        severity: 'warn',
+        message: `Login blocked for disabled account (${this.safeEmail(email)})`,
+        ip: this.safeIp(meta?.ip),
+        requestId: meta?.requestId,
+        userId: user._id.toString(),
+        emailMasked: this.safeEmail(email),
+        userAgent: meta?.userAgent
+      });
       throw new UnauthorizedException('Account disabled');
+    }
+
+    if (appConfig.requireAdminMfa && user.role === 'admin' && !user.mfaEnabled) {
+      this.logger.warn(`Login blocked: admin without MFA (${this.safeEmail(email)})`);
+      await this.recordSecurityEvent({
+        type: 'auth_admin_mfa_required',
+        severity: 'alert',
+        message: `Admin login blocked: MFA not enabled (${this.safeEmail(email)})`,
+        ip: this.safeIp(meta?.ip),
+        requestId: meta?.requestId,
+        userId: user._id.toString(),
+        emailMasked: this.safeEmail(email),
+        userAgent: meta?.userAgent
+      });
+      throw new UnauthorizedException('Admin MFA required');
     }
 
     const match = await bcrypt.compare(password, user.passwordHash);
     if (!match) {
       this.logger.warn(`Login failed: invalid password (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
+      await this.recordAuthFailure(
+        'auth_login_failed',
+        `Login failed: invalid password (${this.safeEmail(email)})`,
+        meta,
+        this.safeEmail(email),
+        user._id.toString()
+      );
       throw new UnauthorizedException('Invalid credentials');
     }
 
@@ -178,13 +218,22 @@ export class AuthService implements OnModuleInit {
     return { ok: true };
   }
 
-  async refresh(userId: string, refreshToken: string, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
+  async refresh(userId: string, refreshToken: string, meta?: { userAgent?: string; ip?: string; requestId?: string }): Promise<AuthSessionDto> {
     const storedTokens = await this.refreshModel
       .find({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } })
       .exec();
 
     if (storedTokens.length === 0) {
       this.logger.warn(`Refresh failed: no active token for user=${userId} ip=${this.safeIp(meta?.ip)}`);
+      await this.recordSecurityEvent({
+        type: 'auth_refresh_failed_no_active_token',
+        severity: 'warn',
+        message: 'Refresh failed: no active token',
+        ip: this.safeIp(meta?.ip),
+        requestId: meta?.requestId,
+        userId,
+        userAgent: meta?.userAgent
+      });
       throw new UnauthorizedException('Refresh token not found');
     }
 
@@ -192,12 +241,33 @@ export class AuthService implements OnModuleInit {
     if (!matched) {
       await this.revokeAllSessions(userId);
       this.logger.warn(`Refresh token reuse detected for user=${userId} ip=${this.safeIp(meta?.ip)}; sessions revoked`);
+      await this.recordSecurityEvent({
+        type: 'auth_refresh_reuse_detected',
+        severity: 'alert',
+        message: 'Refresh token reuse detected; all sessions revoked',
+        ip: this.safeIp(meta?.ip),
+        requestId: meta?.requestId,
+        userId,
+        userAgent: meta?.userAgent,
+        metadata: {
+          action: 'revoke_all_sessions'
+        }
+      });
       throw new UnauthorizedException('Invalid refresh token');
     }
 
     if (matched.expiresAt <= new Date()) {
       matched.revokedAt = new Date();
       await matched.save();
+      await this.recordSecurityEvent({
+        type: 'auth_refresh_expired',
+        severity: 'warn',
+        message: 'Expired refresh token used',
+        ip: this.safeIp(meta?.ip),
+        requestId: meta?.requestId,
+        userId,
+        userAgent: meta?.userAgent
+      });
       throw new UnauthorizedException('Refresh token expired');
     }
 
@@ -243,7 +313,7 @@ export class AuthService implements OnModuleInit {
     return this.usersService.toMeDto(user);
   }
 
-  private async buildAuthResponse(user: UserDocument, meta?: { userAgent?: string; ip?: string }): Promise<AuthSessionDto> {
+  private async buildAuthResponse(user: UserDocument, meta?: { userAgent?: string; ip?: string; requestId?: string }): Promise<AuthSessionDto> {
     const payload = { sub: user._id.toString(), email: user.email, role: user.role };
     const accessToken = this.jwtService.sign(payload);
     const refreshToken = this.jwtService.sign(payload, {
@@ -315,6 +385,50 @@ export class AuthService implements OnModuleInit {
   private safeIp(ip?: string): string {
     if (!ip) return 'unknown';
     return ip.replace(/[^0-9a-fA-F:.,]/g, '').slice(0, 64) || 'unknown';
+  }
+
+  private async recordAuthFailure(
+    type: string,
+    message: string,
+    meta?: { userAgent?: string; ip?: string; requestId?: string },
+    emailMasked?: string,
+    userId?: string
+  ): Promise<void> {
+    if (!this.securityEvents) {
+      return;
+    }
+    await this.securityEvents.appendWithSpikeAlert(
+      {
+        type,
+        severity: 'warn',
+        message,
+        ip: this.safeIp(meta?.ip),
+        requestId: meta?.requestId,
+        userId,
+        emailMasked: emailMasked || '',
+        userAgent: meta?.userAgent
+      },
+      {
+        spikeType: 'auth_login_failed_spike'
+      }
+    );
+  }
+
+  private async recordSecurityEvent(event: {
+    type: string;
+    severity?: 'info' | 'warn' | 'alert';
+    message?: string;
+    ip?: string;
+    requestId?: string;
+    userId?: string;
+    emailMasked?: string;
+    userAgent?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    if (!this.securityEvents) {
+      return;
+    }
+    await this.securityEvents.append(event);
   }
 
   private ensureMfaIfEnabled(user: UserDocument, otpCode?: string): void {

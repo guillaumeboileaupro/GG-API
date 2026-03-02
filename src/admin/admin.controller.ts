@@ -34,6 +34,8 @@ import { User, UserDocument } from '../users/schemas/user.schema';
 import { Group, GroupDocument } from '../groups/schemas/group.schema';
 import { AclRule, AclRuleDocument } from './schemas/acl-rule.schema';
 import { CentralErrorLogSource } from '../common/error-log.service';
+import { SecurityEventService } from '../common/security-event.service';
+import { SecurityEventSeverity } from '../common/schemas/security-event.schema';
 
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -47,6 +49,7 @@ export class AdminController {
     private readonly makeLogs: AdminMakeLogsService,
     private readonly errorLogs: AdminErrorLogsService,
     private readonly storageRedundancy: AdminStorageRedundancyService,
+    private readonly securityEvents: SecurityEventService,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(Group.name) private readonly groupModel: Model<GroupDocument>,
     @InjectModel(AclRule.name) private readonly aclModel: Model<AclRuleDocument>
@@ -291,6 +294,12 @@ export class AdminController {
     return this.storageRedundancy.getStatus();
   }
 
+  @Get('storage-redundancy/runs')
+  async listStorageRedundancyRuns(@Query('limit') limit?: string) {
+    const parsedLimit = Number.parseInt(limit || '', 10);
+    return this.storageRedundancy.listRuns(Number.isFinite(parsedLimit) ? parsedLimit : undefined);
+  }
+
   @Post('storage-redundancy/sync')
   async runStorageRedundancySync() {
     return this.storageRedundancy.sync();
@@ -304,6 +313,38 @@ export class AdminController {
   @Post('storage-redundancy/repair')
   async runStorageRedundancyRepair(@Body() body: AdminStorageRedundancyRepairDto) {
     return this.storageRedundancy.repair(body.target, body.source);
+  }
+
+  @Get('security-events')
+  async listSecurityEvents(
+    @Query('limit') limit?: string,
+    @Query('severity') severity?: string,
+    @Query('type') type?: string,
+    @Query('ip') ip?: string
+  ) {
+    const parsedLimit = Number.parseInt(limit || '', 10);
+    const parsedSeverity = this.parseSecurityEventSeverity(severity);
+    const items = await this.securityEvents.list({
+      limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+      severity: parsedSeverity,
+      type: (type || '').trim() || undefined,
+      ip: (ip || '').trim() || undefined
+    });
+    return items.map((item) => ({
+      id: item._id?.toString?.() || '',
+      type: item.type || '',
+      severity: item.severity || 'warn',
+      timestamp: item.timestamp instanceof Date ? item.timestamp.toISOString() : '',
+      message: item.message || '',
+      ip: item.ip || '',
+      requestId: item.requestId || '',
+      userId: item.userId || '',
+      emailMasked: item.emailMasked || '',
+      path: item.path || '',
+      method: item.method || '',
+      userAgent: item.userAgent || '',
+      metadata: item.metadata || {}
+    }));
   }
 
   private toAclDto(rule: AclRuleDocument) {
@@ -324,6 +365,13 @@ export class AdminController {
 
   private parseErrorSource(source?: string): CentralErrorLogSource | undefined {
     return source === 'http' || source === 'process' ? source : undefined;
+  }
+
+  private parseSecurityEventSeverity(value?: string): SecurityEventSeverity | undefined {
+    if (value === 'info' || value === 'warn' || value === 'alert') {
+      return value;
+    }
+    return undefined;
   }
 
   private parseDateFilter(rawValue: string | undefined, name: 'from' | 'to', endOfDay: boolean): number | undefined {

@@ -33,7 +33,11 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response
   ): Promise<AuthSessionDto> {
-    const session = await this.authService.register(body, { userAgent: req.headers['user-agent'], ip: req.ip });
+    const session = await this.authService.register(body, {
+      userAgent: req.headers['user-agent'],
+      ip: req.ip,
+      requestId: this.getRequestId(req)
+    });
     this.setRefreshCookie(req, res, session.token?.refreshToken);
     return this.stripRefreshToken(session);
   }
@@ -44,7 +48,11 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response
   ): Promise<AuthSessionDto> {
-    const session = await this.authService.login(body, { userAgent: req.headers['user-agent'], ip: req.ip });
+    const session = await this.authService.login(body, {
+      userAgent: req.headers['user-agent'],
+      ip: req.ip,
+      requestId: this.getRequestId(req)
+    });
     this.setRefreshCookie(req, res, session.token?.refreshToken);
     return this.stripRefreshToken(session);
   }
@@ -68,7 +76,8 @@ export class AuthController {
     try {
       const session = await this.authService.refresh(decoded.sub, refreshToken, {
         userAgent: req.headers['user-agent'],
-        ip: req.ip
+        ip: req.ip,
+        requestId: this.getRequestId(req)
       });
       this.setRefreshCookie(req, res, session.token?.refreshToken);
       return this.stripRefreshToken(session);
@@ -218,5 +227,10 @@ export class AuthController {
       ...this.refreshCookieBaseOptions(req),
       path
     });
+  }
+
+  private getRequestId(req: Request): string | undefined {
+    const requestId = (req as Request & { requestId?: unknown }).requestId;
+    return typeof requestId === 'string' && requestId.trim() ? requestId.trim() : undefined;
   }
 }

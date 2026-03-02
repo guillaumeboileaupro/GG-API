@@ -1,8 +1,21 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  ServiceUnavailableException
+} from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
 import { execFile } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
+import { Model } from 'mongoose';
 import { resolve } from 'path';
 import { promisify } from 'util';
+import {
+  StorageRedundancyOperation,
+  StorageRedundancyRun,
+  StorageRedundancyRunDocument
+} from './schemas/storage-redundancy-run.schema';
 
 const execFileAsync = promisify(execFile);
 const VOLUME_TOKEN_PATTERN = /^[A-Za-z0-9._-]+$/;
@@ -64,8 +77,31 @@ export type AdminStorageRedundancyActionResultDto = {
   status: AdminStorageRedundancyStatusDto;
 };
 
+export type AdminStorageRedundancyRunDto = {
+  id: string;
+  operation: StorageRedundancyOperation;
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  command: string;
+  output: string;
+  ranAt: string;
+  target?: string;
+  source?: string;
+  statusError?: string;
+  status: {
+    project: string;
+    redundancyActive: boolean;
+    redundancyReason: string;
+    primaryVolume: string;
+    mirrorVolumes: string[];
+    detectedVolumeCount: number;
+  };
+};
+
 @Injectable()
 export class AdminStorageRedundancyService {
+  private readonly logger = new Logger(AdminStorageRedundancyService.name);
   private readonly rootDir = this.resolveRootDir();
   private readonly detectScriptPath = resolve(this.rootDir, 'scripts/security/storage_disks_detect.sh');
   private readonly syncScriptPath = resolve(this.rootDir, 'scripts/security/storage_redundancy_sync.sh');
@@ -73,12 +109,74 @@ export class AdminStorageRedundancyService {
   private readonly repairScriptPath = resolve(this.rootDir, 'scripts/security/storage_redundancy_repair.sh');
   private readonly stateDir = resolve(this.rootDir, 'docs/security/storage-redundancy');
 
+  constructor(
+    @InjectModel(StorageRedundancyRun.name)
+    private readonly runModel: Model<StorageRedundancyRunDocument>
+  ) {}
+
   async getStatus(): Promise<AdminStorageRedundancyStatusDto> {
+    return this.buildStatus();
+  }
+
+  async listRuns(limit?: number): Promise<AdminStorageRedundancyRunDto[]> {
+    const safeLimit = this.normalizeLimit(limit);
+    const docs = await this.runModel.find().sort({ ranAt: -1 }).limit(safeLimit).exec();
+    return docs.map((doc) => this.toRunDto(doc));
+  }
+
+  async sync(): Promise<AdminStorageRedundancyActionResultDto> {
+    return this.runAction('sync', this.syncScriptPath);
+  }
+
+  async verify(): Promise<AdminStorageRedundancyActionResultDto> {
+    return this.runAction('verify', this.verifyScriptPath);
+  }
+
+  async repair(target: string, source?: string): Promise<AdminStorageRedundancyActionResultDto> {
+    const sanitizedTarget = this.validateVolumeToken(target, 'target');
+    const args = [sanitizedTarget];
+    const sanitizedSource = (source || '').trim();
+    if (sanitizedSource) {
+      args.push(this.validateVolumeToken(sanitizedSource, 'source'));
+    }
+    return this.runAction('repair', this.repairScriptPath, args, {
+      target: sanitizedTarget,
+      source: sanitizedSource || undefined
+    });
+  }
+
+  private async runAction(
+    operation: StorageRedundancyOperation,
+    scriptPath: string,
+    args: string[] = [],
+    metadata?: { target?: string; source?: string }
+  ): Promise<AdminStorageRedundancyActionResultDto> {
+    this.ensureMongoWritable();
+
+    const runResult = await this.runScript(scriptPath, args);
+    const statusAfterRun = await this.buildStatus();
+    await this.persistRun(operation, runResult, statusAfterRun, metadata);
+
+    return {
+      ok: runResult.ok,
+      exitCode: runResult.exitCode,
+      durationMs: runResult.durationMs,
+      output: runResult.output,
+      command: runResult.command,
+      ranAt: new Date().toISOString(),
+      status: await this.buildStatus()
+    };
+  }
+
+  private async buildStatus(): Promise<AdminStorageRedundancyStatusDto> {
     const detectResult = await this.readDetectionData();
-    const lastSync = this.readStateFile('last-sync.env');
-    const lastVerify = this.readStateFile('last-verify.env');
-    const lastRepair = this.readStateFile('last-repair.env');
+    const { runsByOperation, error: mongoError } = await this.readLatestRunsByOperation();
+    const lastSync = this.toStateFromRun(runsByOperation.sync) || this.readStateFile('last-sync.env');
+    const lastVerify = this.toStateFromRun(runsByOperation.verify) || this.readStateFile('last-verify.env');
+    const lastRepair = this.toStateFromRun(runsByOperation.repair) || this.readStateFile('last-repair.env');
     const { primaryVolume, mirrorVolumes } = this.resolveLayout(lastSync, lastVerify, lastRepair);
+
+    const combinedError = [detectResult.error, mongoError].filter(Boolean).join(' | ') || undefined;
 
     return {
       generatedAt: new Date().toISOString(),
@@ -97,38 +195,7 @@ export class AdminStorageRedundancyService {
       lastSync,
       lastVerify,
       lastRepair,
-      error: detectResult.error
-    };
-  }
-
-  async sync(): Promise<AdminStorageRedundancyActionResultDto> {
-    return this.runAction(this.syncScriptPath);
-  }
-
-  async verify(): Promise<AdminStorageRedundancyActionResultDto> {
-    return this.runAction(this.verifyScriptPath);
-  }
-
-  async repair(target: string, source?: string): Promise<AdminStorageRedundancyActionResultDto> {
-    const sanitizedTarget = this.validateVolumeToken(target, 'target');
-    const args = [sanitizedTarget];
-    const sanitizedSource = (source || '').trim();
-    if (sanitizedSource) {
-      args.push(this.validateVolumeToken(sanitizedSource, 'source'));
-    }
-    return this.runAction(this.repairScriptPath, args);
-  }
-
-  private async runAction(scriptPath: string, args: string[] = []): Promise<AdminStorageRedundancyActionResultDto> {
-    const runResult = await this.runScript(scriptPath, args);
-    return {
-      ok: runResult.ok,
-      exitCode: runResult.exitCode,
-      durationMs: runResult.durationMs,
-      output: runResult.output,
-      command: runResult.command,
-      ranAt: new Date().toISOString(),
-      status: await this.getStatus()
+      error: combinedError
     };
   }
 
@@ -215,6 +282,39 @@ export class AdminStorageRedundancyService {
     }
   }
 
+  private async readLatestRunsByOperation(): Promise<{
+    runsByOperation: Record<StorageRedundancyOperation, StorageRedundancyRunDocument | null>;
+    error?: string;
+  }> {
+    const emptyRuns: Record<StorageRedundancyOperation, StorageRedundancyRunDocument | null> = {
+      sync: null,
+      verify: null,
+      repair: null
+    };
+
+    try {
+      const [syncRun, verifyRun, repairRun] = await Promise.all([
+        this.runModel.findOne({ operation: 'sync' }).sort({ ranAt: -1 }).exec(),
+        this.runModel.findOne({ operation: 'verify' }).sort({ ranAt: -1 }).exec(),
+        this.runModel.findOne({ operation: 'repair' }).sort({ ranAt: -1 }).exec()
+      ]);
+      return {
+        runsByOperation: {
+          sync: syncRun,
+          verify: verifyRun,
+          repair: repairRun
+        }
+      };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Unable to read redundancy runs from MongoDB: ${message}`);
+      return {
+        runsByOperation: emptyRuns,
+        error: 'MongoDB history unavailable'
+      };
+    }
+  }
+
   private readStateFile(filename: string): AdminStorageRedundancyStateDto | null {
     const filePath = resolve(this.stateDir, filename);
     if (!existsSync(filePath)) {
@@ -233,6 +333,116 @@ export class AdminStorageRedundancyService {
       primaryVolume: parsed.primary || '',
       mirrorVolumes: this.toCsvList(parsed.mirrors)
     };
+  }
+
+  private toStateFromRun(run: StorageRedundancyRunDocument | null): AdminStorageRedundancyStateDto | null {
+    if (!run) {
+      return null;
+    }
+    const snapshot = run.statusSnapshot;
+    return {
+      timestamp: run.ranAt?.toISOString?.() || '',
+      status: run.ok ? 'ok' : 'error',
+      project: snapshot?.project || '',
+      reason: snapshot?.redundancyReason || '',
+      minDisks: this.toNumber(snapshot?.redundancyMinDisks?.toString(), 2),
+      detectedVolumeCount: this.toNumber(snapshot?.detectedVolumeCount?.toString(), 0),
+      detectedVolumes: Array.isArray(snapshot?.detectedVolumes) ? snapshot.detectedVolumes : [],
+      primaryVolume: snapshot?.primaryVolume || '',
+      mirrorVolumes: Array.isArray(snapshot?.mirrorVolumes) ? snapshot.mirrorVolumes : []
+    };
+  }
+
+  private async persistRun(
+    operation: StorageRedundancyOperation,
+    runResult: ScriptRunResult,
+    status: AdminStorageRedundancyStatusDto,
+    metadata?: { target?: string; source?: string }
+  ): Promise<void> {
+    const payload: StorageRedundancyRun = {
+      operation,
+      ok: runResult.ok,
+      exitCode: runResult.exitCode,
+      durationMs: runResult.durationMs,
+      output: this.truncateOutput(runResult.output),
+      command: runResult.command,
+      ranAt: new Date(),
+      target: metadata?.target,
+      source: metadata?.source,
+      statusSnapshot: {
+        generatedAt: status.generatedAt,
+        project: status.project,
+        redundancyConfigEnabled: status.redundancyConfigEnabled,
+        redundancyActive: status.redundancyActive,
+        redundancyReason: status.redundancyReason,
+        redundancyMinDisks: status.redundancyMinDisks,
+        detectedVolumeCount: status.detectedVolumeCount,
+        detectedVolumes: status.detectedVolumes,
+        hostDiskCount: status.hostDiskCount,
+        hostDisks: status.hostDisks,
+        primaryVolume: status.primaryVolume,
+        mirrorVolumes: status.mirrorVolumes
+      },
+      statusError: status.error || ''
+    };
+
+    try {
+      await this.runModel.create(payload);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Unable to persist redundancy run in MongoDB: ${message}`);
+      throw new InternalServerErrorException('Unable to persist redundancy run in MongoDB');
+    }
+  }
+
+  private toRunDto(doc: StorageRedundancyRunDocument): AdminStorageRedundancyRunDto {
+    const snapshot = doc.statusSnapshot;
+    return {
+      id: doc._id?.toString(),
+      operation: doc.operation,
+      ok: doc.ok,
+      exitCode: doc.exitCode,
+      durationMs: doc.durationMs,
+      command: doc.command,
+      output: doc.output,
+      ranAt: doc.ranAt?.toISOString?.() || '',
+      target: doc.target || undefined,
+      source: doc.source || undefined,
+      statusError: doc.statusError || undefined,
+      status: {
+        project: snapshot?.project || '',
+        redundancyActive: snapshot?.redundancyActive || false,
+        redundancyReason: snapshot?.redundancyReason || '',
+        primaryVolume: snapshot?.primaryVolume || '',
+        mirrorVolumes: Array.isArray(snapshot?.mirrorVolumes) ? snapshot.mirrorVolumes : [],
+        detectedVolumeCount: snapshot?.detectedVolumeCount || 0
+      }
+    };
+  }
+
+  private ensureMongoWritable() {
+    if (this.runModel.db.readyState !== 1) {
+      throw new ServiceUnavailableException('MongoDB unavailable: cannot persist redundancy runs');
+    }
+  }
+
+  private truncateOutput(value: string): string {
+    const input = value || '';
+    if (input.length <= 100_000) {
+      return input;
+    }
+    return `${input.slice(0, 100_000)}\n...[truncated]`;
+  }
+
+  private normalizeLimit(limit?: number): number {
+    if (!Number.isFinite(limit)) {
+      return 50;
+    }
+    const normalized = Math.floor(Number(limit));
+    if (normalized <= 0) {
+      return 50;
+    }
+    return Math.min(normalized, 200);
   }
 
   private parseKeyValueOutput(content: string): Record<string, string> {
