@@ -25,9 +25,11 @@ import { AdminGroupsService } from './admin-groups.service';
 import { AclRulesService } from './acl-rules.service';
 import { AdminMakeLogsService, AdminMakeLogStatus } from './admin-make-logs.service';
 import { AdminErrorLogsService } from './admin-error-logs.service';
+import { AdminStorageRedundancyService } from './admin-storage-redundancy.service';
 import { AdminUserCreateDto, AdminUserUpdateDto } from './dto/admin-user.dto';
 import { AdminGroupCreateDto, AdminGroupUpdateDto, AdminGroupMembersDto } from './dto/admin-group.dto';
 import { AdminAclCreateDto, AdminAclUpdateDto } from './dto/admin-acl.dto';
+import { AdminStorageRedundancyRepairDto } from './dto/admin-storage-redundancy.dto';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { Group, GroupDocument } from '../groups/schemas/group.schema';
 import { AclRule, AclRuleDocument } from './schemas/acl-rule.schema';
@@ -44,6 +46,7 @@ export class AdminController {
     private readonly acl: AclRulesService,
     private readonly makeLogs: AdminMakeLogsService,
     private readonly errorLogs: AdminErrorLogsService,
+    private readonly storageRedundancy: AdminStorageRedundancyService,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(Group.name) private readonly groupModel: Model<GroupDocument>,
     @InjectModel(AclRule.name) private readonly aclModel: Model<AclRuleDocument>
@@ -281,6 +284,26 @@ export class AdminController {
       `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(filename)}`
     );
     return new StreamableFile(compressed);
+  }
+
+  @Get('storage-redundancy/status')
+  async getStorageRedundancyStatus() {
+    return this.storageRedundancy.getStatus();
+  }
+
+  @Post('storage-redundancy/sync')
+  async runStorageRedundancySync() {
+    return this.storageRedundancy.sync();
+  }
+
+  @Post('storage-redundancy/verify')
+  async runStorageRedundancyVerify() {
+    return this.storageRedundancy.verify();
+  }
+
+  @Post('storage-redundancy/repair')
+  async runStorageRedundancyRepair(@Body() body: AdminStorageRedundancyRepairDto) {
+    return this.storageRedundancy.repair(body.target, body.source);
   }
 
   private toAclDto(rule: AclRuleDocument) {
