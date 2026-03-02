@@ -12,6 +12,22 @@ type RateLimitRule = {
   max: number;
 };
 
+type SecurityEventInput = {
+  type: string;
+  severity?: 'info' | 'warn' | 'alert';
+  message?: string;
+  ip?: string;
+  requestId?: string;
+  userId?: string;
+  emailMasked?: string;
+  path?: string;
+  method?: string;
+  userAgent?: string;
+  metadata?: Record<string, unknown>;
+};
+
+type SecurityEventRecorder = (event: SecurityEventInput) => void;
+
 const logger = new Logger('SecurityMiddleware');
 
 const REQUEST_ID_HEADER = 'x-request-id';
@@ -50,6 +66,100 @@ const csrfExemptPath = [
   /^\/photos\/[^/]+\/raw\/render$/,
   /^\/photos\/[^/]+\/raw\/export$/
 ];
+
+const securityAllowedOrigins = new Set<string>(
+  [appConfig.frontendBaseUrl, appConfig.appPublicUrl, appConfig.corsOrigin, ...appConfig.corsAllowedOrigins]
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+);
+
+let securityEventRecorder: SecurityEventRecorder | null = null;
+
+export const configureSecurityEventRecorder = (recorder: SecurityEventRecorder | null): void => {
+  securityEventRecorder = recorder;
+};
+
+export const httpsEnforcementMiddleware = (req: Request, res: Response, next: NextFunction): void => {
+  if (!appConfig.forceHttps) {
+    return next();
+  }
+  if (isSecureRequest(req)) {
+    return next();
+  }
+
+  const host = getHeaderValue(req.headers.host);
+  const path = req.originalUrl || req.url || '/';
+  const method = (req.method || 'GET').toUpperCase();
+  const ip = extractClientIp(req);
+
+  recordSecurityEvent({
+    type: 'insecure_transport_blocked',
+    severity: 'warn',
+    message: 'HTTP request blocked/redirected because FORCE_HTTPS is enabled',
+    ip,
+    requestId: getRequestId(req),
+    path,
+    method,
+    userAgent: getHeaderValue(req.headers['user-agent'])
+  });
+
+  if ((method === 'GET' || method === 'HEAD') && host) {
+    res.redirect(308, `https://${host}${path}`);
+    return;
+  }
+  res.status(400).json({ message: 'HTTPS required' });
+};
+
+export const originEnforcementMiddleware = (req: Request, res: Response, next: NextFunction): void => {
+  if (!appConfig.strictOriginCheck) {
+    return next();
+  }
+
+  const method = (req.method || 'GET').toUpperCase();
+  if (safeMethods.has(method)) {
+    return next();
+  }
+
+  const path = req.path || '/';
+  if (path.startsWith('/health')) {
+    return next();
+  }
+
+  const origin = getHeaderValue(req.headers.origin);
+  const referer = getHeaderValue(req.headers.referer);
+  const authHeader = getHeaderValue(req.headers.authorization);
+  const cookies = parseCookies(req);
+  const hasSessionContext = Boolean(authHeader || cookies.pc_rt || cookies.pc_csrf);
+
+  if (!origin && !referer && !hasSessionContext) {
+    return next();
+  }
+
+  const originToCheck = origin || originFromUrl(referer);
+  if (!originToCheck || !securityAllowedOrigins.has(originToCheck)) {
+    const ip = extractClientIp(req);
+    logger.warn(`Origin enforcement failed path=${path} method=${method} origin=${originToCheck || 'missing'}`);
+    recordSecurityEvent({
+      type: 'origin_check_failed',
+      severity: 'warn',
+      message: 'Origin/referer validation failed for state-changing request',
+      ip,
+      requestId: getRequestId(req),
+      path,
+      method,
+      userAgent: getHeaderValue(req.headers['user-agent']),
+      metadata: {
+        origin: origin || '',
+        referer: referer || '',
+        hasSessionContext
+      }
+    });
+    res.status(403).json({ message: 'Origin denied' });
+    return;
+  }
+
+  next();
+};
 
 export const securityHeadersMiddleware = (_req: Request, res: Response, next: NextFunction): void => {
   const req = _req;
@@ -117,7 +227,7 @@ export const csrfProtectionMiddleware = (req: Request, res: Response, next: Next
 
   res.cookie(cookieName, csrfCookie, {
     httpOnly: false,
-    secure: appConfig.isProd,
+    secure: appConfig.isProd || isSecureRequest(req),
     sameSite: 'strict',
     maxAge: appConfig.csrfCookieTtlSec * 1000,
     path: '/'
@@ -163,6 +273,20 @@ export const rateLimitMiddleware = (req: Request, res: Response, next: NextFunct
       const retryAfter = Math.max(1, Math.ceil(rateError.msBeforeNext / 1000));
       res.setHeader('Retry-After', String(retryAfter));
       logger.warn(`Rate limit hit bucket=${bucket} requestId=${getRequestId(req)}`);
+      recordSecurityEvent({
+        type: 'rate_limit_hit',
+        severity: 'warn',
+        message: `Rate limit hit (${bucket})`,
+        ip: extractClientIp(req),
+        requestId: getRequestId(req),
+        path: req.path || '/',
+        method: (req.method || 'GET').toUpperCase(),
+        userAgent: getHeaderValue(req.headers['user-agent']),
+        metadata: {
+          bucket,
+          retryAfterSec: retryAfter
+        }
+      });
       res.status(429).json({ error: 'rate_limited', retryAfterSec: retryAfter });
     });
 };
@@ -225,6 +349,32 @@ const parseCookies = (req: Request): Record<string, string> => {
   return result;
 };
 
+const getHeaderValue = (value: string | string[] | undefined): string => {
+  if (Array.isArray(value)) {
+    return (value[0] || '').trim();
+  }
+  return (value || '').trim();
+};
+
+const originFromUrl = (value: string): string => {
+  const raw = (value || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+};
+
+const isSecureRequest = (req: Request): boolean => {
+  if ((req as Request & { secure?: boolean }).secure === true) {
+    return true;
+  }
+  const protoHeader = getHeaderValue(req.headers['x-forwarded-proto']).split(',')[0]?.trim().toLowerCase();
+  return protoHeader === 'https';
+};
+
 const decodeJwtSub = (token: string | undefined): string | null => {
   if (!token) return null;
   const parts = token.split('.');
@@ -238,13 +388,17 @@ const decodeJwtSub = (token: string | undefined): string | null => {
 };
 
 const extractClientKey = (req: Request): string => {
-  const forwarded = req.headers['x-forwarded-for'];
-  const forwardedIp = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : Array.isArray(forwarded) ? forwarded[0] : '';
-  const ip = forwardedIp || req.ip || req.socket.remoteAddress || 'unknown';
+  const ip = extractClientIp(req);
   const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
   const sub = decodeJwtSub(token);
   return sub ? `${ip}:${sub}` : ip;
+};
+
+const extractClientIp = (req: Request): string => {
+  const forwarded = req.headers['x-forwarded-for'];
+  const forwardedIp = typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : Array.isArray(forwarded) ? forwarded[0] : '';
+  return (forwardedIp || req.ip || req.socket.remoteAddress || 'unknown').replace(/[^0-9a-fA-F:.,]/g, '').slice(0, 64) || 'unknown';
 };
 
 function createMemoryLimiter(bucket: RateBucket): RateLimiterMemory {
@@ -346,4 +500,15 @@ const getRequestId = (req: Request): string =>
 const getErrorMessage = (error: unknown): string => {
   if (error instanceof Error) return error.message;
   return String(error);
+};
+
+const recordSecurityEvent = (event: SecurityEventInput): void => {
+  if (!securityEventRecorder) {
+    return;
+  }
+  try {
+    securityEventRecorder(event);
+  } catch (error: unknown) {
+    logger.warn(`Unable to record security event: ${getErrorMessage(error)}`);
+  }
 };

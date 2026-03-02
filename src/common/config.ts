@@ -176,6 +176,8 @@ export const appConfig = {
   enableSecurityHeaders: toBool(process.env.ENABLE_SECURITY_HEADERS, true),
   enableSwaggerInProd: toBool(process.env.ENABLE_SWAGGER_IN_PROD, false),
   enableCsrfProtection: toBool(process.env.ENABLE_CSRF_PROTECTION, true),
+  strictOriginCheck: toBool(process.env.STRICT_ORIGIN_CHECK, (process.env.NODE_ENV ?? 'local') === 'production'),
+  requireAdminMfa: toBool(process.env.REQUIRE_ADMIN_MFA, (process.env.NODE_ENV ?? 'local') === 'production'),
   csrfCookieName: process.env.CSRF_COOKIE_NAME ?? "pc_csrf",
   csrfHeaderName: (process.env.CSRF_HEADER_NAME ?? "x-xsrf-token").toLowerCase(),
   csrfCookieTtlSec: parseInt(process.env.CSRF_COOKIE_TTL_SEC ?? "7200", 10),
@@ -190,6 +192,9 @@ export const appConfig = {
   rateLimitOauthMax: parseInt(process.env.RATE_LIMIT_OAUTH_MAX ?? "30", 10),
   rateLimitContactWindowMs: parseInt(process.env.RATE_LIMIT_CONTACT_WINDOW_MS ?? "900000", 10),
   rateLimitContactMax: parseInt(process.env.RATE_LIMIT_CONTACT_MAX ?? "15", 10),
+  securityAlertWindowMs: parseInt(process.env.SECURITY_ALERT_WINDOW_MS ?? "600000", 10),
+  securityAlertThreshold: parseInt(process.env.SECURITY_ALERT_THRESHOLD ?? "8", 10),
+  securityEventsTtlSec: parseInt(process.env.SECURITY_EVENTS_TTL_SEC ?? "15552000", 10),
   redisHost: process.env.REDIS_HOST ?? "redis",
   redisPort: parseInt(process.env.REDIS_PORT ?? "6379", 10),
   redisPassword: process.env.REDIS_PASSWORD ?? "",
@@ -329,6 +334,12 @@ const validateSecurityConfig = () => {
   }
   if (!appConfig.enableCsrfProtection) {
     throw new Error("ENABLE_CSRF_PROTECTION must be true in production");
+  }
+  if (!appConfig.strictOriginCheck) {
+    throw new Error("STRICT_ORIGIN_CHECK must be true in production");
+  }
+  if (!appConfig.requireAdminMfa) {
+    throw new Error("REQUIRE_ADMIN_MFA must be true in production");
   }
   if (!appConfig.trustProxy) {
     throw new Error("TRUST_PROXY must be true in production");

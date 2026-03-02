@@ -7,19 +7,29 @@ import { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
 import { appConfig } from './common/config';
 import {
+  configureSecurityEventRecorder,
   csrfProtectionMiddleware,
+  httpsEnforcementMiddleware,
+  originEnforcementMiddleware,
   requestIdMiddleware,
   rateLimitMiddleware,
   securityHeadersMiddleware
 } from './common/security.middleware';
 import { ErrorLogService } from './common/error-log.service';
+import { SecurityEventService } from './common/security-event.service';
 
 let processErrorHandlersRegistered = false;
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   const errorLogs = app.get(ErrorLogService);
+  const securityEvents = app.get(SecurityEventService);
   registerProcessErrorHandlers(errorLogs);
+  configureSecurityEventRecorder((event) => {
+    void securityEvents.appendWithSpikeAlert(event, {
+      spikeType: `${event.type || 'security_event'}_spike`
+    });
+  });
   const expressApp = app.getHttpAdapter().getInstance();
   expressApp.disable('x-powered-by');
 
@@ -33,7 +43,9 @@ async function bootstrap() {
   app.use(urlencoded({ extended: true, limit: appConfig.apiBodyLimit }));
   app.use(cookieParser());
   app.use(requestIdMiddleware);
+  app.use(httpsEnforcementMiddleware);
   app.use(securityHeadersMiddleware);
+  app.use(originEnforcementMiddleware);
   app.use(rateLimitMiddleware);
   app.use(csrfProtectionMiddleware);
 
