@@ -10,6 +10,7 @@ import { Group, GroupSchema } from '../groups/schemas/group.schema';
 import { AclRule, AclRuleSchema } from './schemas/acl-rule.schema';
 import { AdminMakeLogsService } from './admin-make-logs.service';
 import { AdminErrorLogsService } from './admin-error-logs.service';
+import { AdminStorageRedundancyService } from './admin-storage-redundancy.service';
 
 @Module({
   imports: [
@@ -21,6 +22,13 @@ import { AdminErrorLogsService } from './admin-error-logs.service';
     AclRulesModule
   ],
   controllers: [AdminController],
-  providers: [AdminUsersService, AdminGroupsService, AdminMakeLogsService, AdminErrorLogsService, AdminOnlyGuard]
+  providers: [
+    AdminUsersService,
+    AdminGroupsService,
+    AdminMakeLogsService,
+    AdminErrorLogsService,
+    AdminStorageRedundancyService,
+    AdminOnlyGuard
+  ]
 })
 export class AdminModule {}
