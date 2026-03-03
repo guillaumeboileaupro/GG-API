@@ -5,6 +5,7 @@ import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { Group, GroupDocument } from '../groups/schemas/group.schema';
+import { UserFeatureKey, normalizeUserFeatureFlags } from '../users/user-feature-flags';
 
 type AdminUserDto = {
   id: string;
@@ -13,6 +14,7 @@ type AdminUserDto = {
   role: 'admin' | 'user';
   groupIds: string[];
   isActive: boolean;
+  featureFlags: Record<UserFeatureKey, boolean>;
   createdAt?: Date;
 };
 
@@ -34,6 +36,8 @@ export class AdminUsersService {
     role?: 'admin' | 'user';
     groupIds?: string[];
     password: string;
+    isActive?: boolean;
+    featureFlags?: Partial<Record<UserFeatureKey, boolean>>;
   }): Promise<AdminUserDto> {
     const email = payload.email.toLowerCase().trim();
     const name = payload.name.trim();
@@ -50,7 +54,8 @@ export class AdminUsersService {
       displayName: name,
       role: payload.role ?? 'user',
       groupIds,
-      isActive: true
+      isActive: payload.isActive ?? true,
+      featureFlags: normalizeUserFeatureFlags(payload.featureFlags)
     });
     const saved = await created.save();
     await this.applyGroupMembership(saved._id, [], groupIds);
@@ -59,7 +64,14 @@ export class AdminUsersService {
 
   async update(
     id: string,
-    payload: { name?: string; email?: string; role?: 'admin' | 'user'; groupIds?: string[] }
+    payload: {
+      name?: string;
+      email?: string;
+      role?: 'admin' | 'user';
+      groupIds?: string[];
+      isActive?: boolean;
+      featureFlags?: Partial<Record<UserFeatureKey, boolean>>;
+    }
   ): Promise<AdminUserDto> {
     const user = await this.userModel.findById(new Types.ObjectId(id)).exec();
     if (!user) throw new NotFoundException('User not found');
@@ -84,6 +96,13 @@ export class AdminUsersService {
       const prevGroupIds = (user.groupIds || []).map((gid) => gid.toString());
       user.groupIds = nextGroupIds.map((gid) => new Types.ObjectId(gid));
       await this.applyGroupMembership(user._id, prevGroupIds, nextGroupIds);
+    }
+
+    if (payload.isActive !== undefined) {
+      user.isActive = payload.isActive;
+    }
+    if (payload.featureFlags) {
+      user.featureFlags = normalizeUserFeatureFlags(payload.featureFlags);
     }
 
     const saved = await user.save();
@@ -123,6 +142,7 @@ export class AdminUsersService {
       role: user.role,
       groupIds: (user.groupIds || []).map((gid) => gid.toString()),
       isActive: user.isActive ?? true,
+      featureFlags: normalizeUserFeatureFlags((user.featureFlags || {}) as Partial<Record<UserFeatureKey, boolean>>),
       createdAt: user.createdAt
     };
   }

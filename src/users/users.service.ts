@@ -3,6 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { MeDto, UpdateProfileRequestDto, UserDto } from 'personal-cloud-shared';
 import { User, UserDocument } from './schemas/user.schema';
+import { UserFeatureKey, normalizeUserFeatureFlags } from './user-feature-flags';
 
 interface CreateUserInput {
   email: string;
@@ -13,6 +14,7 @@ interface CreateUserInput {
   phone?: string;
   role?: 'user' | 'admin';
   isActive?: boolean;
+  featureFlags?: Partial<Record<UserFeatureKey, boolean>>;
 }
 
 type UserPublicProfileLinks = {
@@ -99,7 +101,8 @@ export class UsersService {
       lastName: input.lastName,
       phone: input.phone,
       role: input.role ?? 'user',
-      isActive: input.isActive ?? true
+      isActive: input.isActive ?? true,
+      featureFlags: normalizeUserFeatureFlags(input.featureFlags)
     });
     return created.save();
   }
@@ -155,7 +158,8 @@ export class UsersService {
       mfaEnabled: user.mfaEnabled === true,
       publicProfileLinks: this.buildPublicProfileLinks(user),
       avatarAssetId: user.avatarAssetId,
-      lastLoginAt: user.lastLoginAt
+      lastLoginAt: user.lastLoginAt,
+      featureFlags: normalizeUserFeatureFlags((user.featureFlags || {}) as Partial<Record<UserFeatureKey, boolean>>)
     };
     return dto as unknown as UserDto;
   }

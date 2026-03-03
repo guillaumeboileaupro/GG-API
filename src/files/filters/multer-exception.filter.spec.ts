@@ -3,10 +3,14 @@ import { MulterError } from 'multer';
 import { MulterExceptionFilter } from './multer-exception.filter';
 
 describe('MulterExceptionFilter', () => {
-  const buildHost = (response: { status: jest.Mock; json: jest.Mock }): ArgumentsHost =>
+  const buildHost = (
+    response: { status: jest.Mock; json: jest.Mock },
+    request: { method?: string; url?: string; originalUrl?: string; requestId?: string } = {}
+  ): ArgumentsHost =>
     ({
       switchToHttp: () => ({
-        getResponse: () => response
+        getResponse: () => response,
+        getRequest: () => request
       })
     }) as unknown as ArgumentsHost;
 
