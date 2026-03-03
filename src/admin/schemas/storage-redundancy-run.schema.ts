@@ -30,7 +30,7 @@ export class StorageRedundancyStatusSnapshot {
   @Prop({ type: [String], default: [] })
   detectedVolumes!: string[];
 
-  @Prop({ default: null })
+  @Prop({ type: Number, default: null })
   hostDiskCount!: number | null;
 
   @Prop({ type: [String], default: [] })

@@ -34,6 +34,9 @@ export class User {
 
   @Prop({ default: true })
   isActive!: boolean;
+
+  @Prop({ type: Object, default: {} })
+  featureFlags?: Record<string, boolean>;
   
   @Prop()
   firstName?: string;
