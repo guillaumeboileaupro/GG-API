@@ -75,7 +75,7 @@ export class ImapService {
     return this.withClient(ownerId, account, async (client) => {
       await client.mailboxOpen(mailbox);
       const msg = await client.fetchOne(uid, { uid: true, envelope: true, flags: true, source: true });
-      if (!msg || !(msg as { source?: unknown }).source) {
+      if (!msg || !(msg as { source?: JsonValue }).source) {
         return { id: threadId, messages: [] };
       }
       const parsedMsg = await simpleParser(msg.source);

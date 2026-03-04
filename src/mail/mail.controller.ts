@@ -173,7 +173,7 @@ export class MailController {
     @Query('accountId') accountId: string | undefined,
     @Body() body: MailSendDto
   ) {
-    return this.unified.send(user.userId, accountId, body as unknown as Record<string, unknown>);
+    return this.unified.send(user.userId, accountId, body);
   }
 
   @Post('unified/reply')
@@ -183,7 +183,7 @@ export class MailController {
     @Query('accountId') accountId: string | undefined,
     @Body() body: MailReplyDto
   ) {
-    return this.unified.reply(user.userId, accountId, body as unknown as Record<string, unknown>);
+    return this.unified.reply(user.userId, accountId, body);
   }
 
   @Post('unified/forward')
@@ -193,7 +193,7 @@ export class MailController {
     @Query('accountId') accountId: string | undefined,
     @Body() body: MailForwardDto
   ) {
-    return this.unified.forward(user.userId, accountId, body as unknown as Record<string, unknown>);
+    return this.unified.forward(user.userId, accountId, body);
   }
 
   @Post('unified/modify')
@@ -203,7 +203,7 @@ export class MailController {
     @Query('accountId') accountId: string | undefined,
     @Body() body: MailModifyDto
   ) {
-    return this.unified.modify(user.userId, accountId, body as any);
+    return this.unified.modify(user.userId, accountId, body);
   }
 
   @Get('unified/drafts')
@@ -225,7 +225,7 @@ export class MailController {
     @Query('accountId') accountId: string | undefined,
     @Body() body: MailDraftDto
   ) {
-    return this.unified.createDraft(user.userId, accountId, body as unknown as Record<string, unknown>);
+    return this.unified.createDraft(user.userId, accountId, body);
   }
 
   @Put('unified/drafts/:id')
@@ -236,7 +236,7 @@ export class MailController {
     @Query('accountId') accountId: string | undefined,
     @Body() body: MailDraftDto
   ) {
-    return this.unified.updateDraft(user.userId, accountId, id, body as unknown as Record<string, unknown>);
+    return this.unified.updateDraft(user.userId, accountId, id, body);
   }
 
   @Post('unified/drafts/:id/send')

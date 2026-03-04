@@ -12,7 +12,7 @@ export class NoteTemplate {
   name!: string;
 
   @Prop({ type: Object, required: true })
-  pageSkeleton!: Record<string, unknown>;
+  pageSkeleton!: Record<string, JsonValue>;
 
   createdAt?: Date;
   updatedAt?: Date;

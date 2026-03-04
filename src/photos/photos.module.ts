@@ -47,7 +47,7 @@ import { PhotoAiService } from './photo-ai.service';
             add: async () => {
               throw new Error('Redis unavailable');
             }
-          } as unknown) as Queue;
+          } as Queue;
         }
       }
     },

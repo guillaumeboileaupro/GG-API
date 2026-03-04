@@ -6,7 +6,7 @@ export class CreateNoteTemplateDto {
   name!: string;
 
   @IsObject()
-  pageSkeleton!: Record<string, unknown>;
+  pageSkeleton!: Record<string, JsonValue>;
 }
 
 export class CreatePageFromTemplateDto {

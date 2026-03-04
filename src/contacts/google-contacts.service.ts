@@ -13,6 +13,15 @@ import {
 
 type EncryptedValue = { enc: string; iv: string; tag: string };
 type OauthFlowState = { ownerId: string; codeVerifier: string; issuedAt: number };
+type GoogleAuthOptions = {
+  access_type: 'offline';
+  prompt: 'consent';
+  scope: string[];
+  include_granted_scopes: true;
+  state: string;
+  code_challenge?: string;
+  code_challenge_method?: 'S256';
+};
 
 @Injectable()
 export class GoogleContactsService {
@@ -30,7 +39,7 @@ export class GoogleContactsService {
   async createAuthUrl(ownerId: string): Promise<string> {
     const client = this.createClient();
     const state = this.createState(ownerId);
-    const authOptions: any = {
+    const authOptions: GoogleAuthOptions = {
       access_type: 'offline',
       prompt: 'consent',
       scope: [
@@ -59,7 +68,7 @@ export class GoogleContactsService {
     const tokenPayload = appConfig.oauthPkceRequired
       ? { code, codeVerifier: flow.codeVerifier, redirect_uri: process.env.GOOGLE_CONTACTS_REDIRECT_URI || appConfig.googleContactsRedirectUri }
       : code;
-    const { tokens } = await client.getToken(tokenPayload as any);
+    const { tokens } = await client.getToken(tokenPayload);
     if (!tokens.access_token || !tokens.expiry_date) {
       this.logger.warn(`Contacts OAuth callback failed: missing access token owner=${flow.ownerId}`);
       throw new BadRequestException('Missing access token');

@@ -36,7 +36,7 @@ export class EphemeralStateService implements OnModuleDestroy {
     }
   }
 
-  async setJson(key: string, value: unknown, ttlMs: number): Promise<void> {
+  async setJson(key: string, value: JsonValue, ttlMs: number): Promise<void> {
     this.ensurePositiveTtl(ttlMs);
     const payload = JSON.stringify(value);
     try {

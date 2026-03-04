@@ -7,6 +7,22 @@ import { appConfig } from '../common/config';
 import { MailAccountsService } from './mail-accounts.service';
 import { GoogleMailAuthService } from './google.service';
 
+const extractOauthReason = (error: JsonValue): string => {
+  if (!error || typeof error !== 'object') {
+    return 'google_oauth_start_failed';
+  }
+  const record = error as Record<string, JsonValue>;
+  const response = record['response'];
+  if (response && typeof response === 'object') {
+    const responseRecord = response as Record<string, JsonValue>;
+    const responseError = responseRecord['error'];
+    if (typeof responseError === 'string' && responseError.trim()) return responseError;
+    const responseMessage = responseRecord['message'];
+    if (typeof responseMessage === 'string' && responseMessage.trim()) return responseMessage;
+  }
+  return 'google_oauth_start_failed';
+};
+
 @ApiTags('auth')
 @ApiBearerAuth()
 @Controller('auth/google')
@@ -32,10 +48,7 @@ export class AuthGoogleController {
     } catch (error) {
       this.logger.warn(`Google OAuth start failed user=${user.userId}`);
       if (accepts.includes('text/html')) {
-        const reason =
-          (error as any)?.response?.error ||
-          (error as any)?.response?.message ||
-          'google_oauth_start_failed';
+        const reason = extractOauthReason(error);
         const params = new URLSearchParams({ google: 'error', reason: String(reason) });
         return res.redirect(302, `${accountPageBase}?${params.toString()}`);
       }

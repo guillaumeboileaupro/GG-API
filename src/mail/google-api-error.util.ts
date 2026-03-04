@@ -1,24 +1,35 @@
 import { ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 
-function extractMessage(error: unknown): string {
-  if (!error || typeof error !== 'object') return '';
-  const asAny = error as any;
-  if (typeof asAny.message === 'string') return asAny.message;
-  if (asAny.response) {
-    const response = asAny.response;
+type UnknownRecord = Record<string, JsonValue>;
+
+const toRecord = (value: JsonValue): UnknownRecord =>
+  value && typeof value === 'object' ? (value as UnknownRecord) : {};
+
+function extractMessage(error: JsonValue): string {
+  const source = toRecord(error);
+  const directMessage = source['message'];
+  if (typeof directMessage === 'string') return directMessage;
+  const response = source['response'];
+  if (response) {
     if (typeof response === 'string') return response;
-    if (typeof response?.message === 'string') return response.message;
-    if (Array.isArray(response?.message)) return response.message.join(' ');
+    const responseRecord = toRecord(response);
+    const responseMessage = responseRecord['message'];
+    if (typeof responseMessage === 'string') return responseMessage;
+    if (Array.isArray(responseMessage)) return responseMessage.join(' ');
+    const responseData = toRecord(responseRecord['data']);
+    const responseDataError = responseData['error'];
+    if (typeof responseDataError === 'string') return responseDataError;
   }
-  if (typeof asAny?.response?.data?.error === 'string') return asAny.response.data.error;
-  if (typeof asAny?.error === 'string') return asAny.error;
+  const sourceError = source['error'];
+  if (typeof sourceError === 'string') return sourceError;
   return '';
 }
 
-export function rethrowGoogleAuthError(error: unknown): never {
+export function rethrowGoogleAuthError(error: JsonValue): never {
   const message = extractMessage(error).toLowerCase();
-  const asAny = error as any;
-  const code = asAny?.code ?? asAny?.response?.status ?? asAny?.status;
+  const source = toRecord(error);
+  const response = toRecord(source['response']);
+  const code = source['code'] ?? response['status'] ?? source['status'];
 
   if (message.includes('google_not_configured') || message.includes('not configured')) {
     throw new ServiceUnavailableException({ error: 'google_not_configured' });

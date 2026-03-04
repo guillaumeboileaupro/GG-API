@@ -14,7 +14,18 @@ import {
 const DATE_PATTERN = /^\d{4}(?:-\d{2})?(?:-\d{2})?$/;
 const MAX_STRING = 4000;
 
-const asString = (value: unknown): string =>
+type CvInputValue =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | { [key: string]: CvInputValue }
+  | CvInputValue[]
+  | object;
+type CvInputRecord = Record<string, CvInputValue>;
+
+const asString = (value: CvInputValue): string =>
   String(value ?? '')
     .replace(/\u0000/g, '')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -22,22 +33,22 @@ const asString = (value: unknown): string =>
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-const asOptionalString = (value: unknown): string | undefined => {
+const asOptionalString = (value: CvInputValue): string | undefined => {
   const out = asString(value);
   return out || undefined;
 };
 
-const asStringArray = (value: unknown): string[] => {
+const asStringArray = (value: CvInputValue): string[] => {
   if (!Array.isArray(value)) return [];
   return value
     .map((item) => asString(item))
     .filter(Boolean);
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+const isRecord = (value: CvInputValue): value is CvInputRecord =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-const isValidDate = (value: unknown): boolean => {
+const isValidDate = (value: CvInputValue): boolean => {
   const str = asString(value);
   if (!str) return false;
   if (!DATE_PATTERN.test(str)) return false;
@@ -53,7 +64,7 @@ const isValidDate = (value: unknown): boolean => {
   return true;
 };
 
-const isNullableDate = (value: unknown): boolean => value === null || value === undefined || isValidDate(value);
+const isNullableDate = (value: CvInputValue): boolean => value === null || value === undefined || isValidDate(value);
 
 const pushIfTooLong = (errors: CvHelperValidationError[], path: string, value: string | undefined): void => {
   if (value && value.length > MAX_STRING) {
@@ -89,7 +100,7 @@ export const createEmptyCvProfile = (): CvProfile => ({
   }
 });
 
-const sanitizeIdentity = (value: unknown): CvProfileIdentity => {
+const sanitizeIdentity = (value: CvInputValue): CvProfileIdentity => {
   const src = isRecord(value) ? value : {};
   const linksRaw = isRecord(src.links) ? src.links : {};
   return {
@@ -111,7 +122,7 @@ const sanitizeIdentity = (value: unknown): CvProfileIdentity => {
   };
 };
 
-const sanitizeEducation = (value: unknown): CvProfileEducation[] => {
+const sanitizeEducation = (value: CvInputValue): CvProfileEducation[] => {
   if (!Array.isArray(value)) return [];
   return value
     .filter((item) => isRecord(item))
@@ -127,7 +138,7 @@ const sanitizeEducation = (value: unknown): CvProfileEducation[] => {
     }));
 };
 
-const sanitizeExperience = (value: unknown): CvProfileExperience[] => {
+const sanitizeExperience = (value: CvInputValue): CvProfileExperience[] => {
   if (!Array.isArray(value)) return [];
   return value
     .filter((item) => isRecord(item))
@@ -143,7 +154,7 @@ const sanitizeExperience = (value: unknown): CvProfileExperience[] => {
     }));
 };
 
-const sanitizeSkills = (value: unknown): CvProfileSkills => {
+const sanitizeSkills = (value: CvInputValue): CvProfileSkills => {
   const src = isRecord(value) ? value : {};
   return {
     languages: asStringArray(src.languages),
@@ -152,7 +163,7 @@ const sanitizeSkills = (value: unknown): CvProfileSkills => {
   };
 };
 
-const sanitizeProjects = (value: unknown): CvProfileProject[] => {
+const sanitizeProjects = (value: CvInputValue): CvProfileProject[] => {
   if (!Array.isArray(value)) return [];
   return value
     .filter((item) => isRecord(item))
@@ -166,7 +177,7 @@ const sanitizeProjects = (value: unknown): CvProfileProject[] => {
     }));
 };
 
-const sanitizePublications = (value: unknown): CvProfilePublication[] => {
+const sanitizePublications = (value: CvInputValue): CvProfilePublication[] => {
   if (!Array.isArray(value)) return [];
   return value
     .filter((item) => isRecord(item))
@@ -180,7 +191,7 @@ const sanitizePublications = (value: unknown): CvProfilePublication[] => {
     }));
 };
 
-const sanitizeTheses = (value: unknown): CvProfileThesis[] => {
+const sanitizeTheses = (value: CvInputValue): CvProfileThesis[] => {
   if (!Array.isArray(value)) return [];
   return value
     .filter((item) => isRecord(item))
@@ -194,7 +205,7 @@ const sanitizeTheses = (value: unknown): CvProfileThesis[] => {
     }));
 };
 
-const sanitizeContact = (value: unknown): CvProfileContact => {
+const sanitizeContact = (value: CvInputValue): CvProfileContact => {
   const src = isRecord(value) ? value : {};
   return {
     publicEmail: asOptionalString(src.publicEmail),
@@ -202,7 +213,7 @@ const sanitizeContact = (value: unknown): CvProfileContact => {
   };
 };
 
-export const sanitizeCvHelperProfile = (value: unknown): CvProfile => {
+export const sanitizeCvHelperProfile = (value: CvInputValue): CvProfile => {
   const src = isRecord(value) ? value : {};
   return {
     identity: sanitizeIdentity(src.identity),
@@ -231,7 +242,7 @@ const validateEmailIfDefined = (errors: CvHelperValidationError[], path: string,
   }
 };
 
-export const validateCvHelperProfile = (value: unknown): CvHelperValidationError[] => {
+export const validateCvHelperProfile = (value: CvInputValue): CvHelperValidationError[] => {
   const profile = sanitizeCvHelperProfile(value);
   const errors: CvHelperValidationError[] = [];
 

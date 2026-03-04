@@ -158,17 +158,19 @@ export class UsersService {
       mfaEnabled: user.mfaEnabled === true,
       publicProfileLinks: this.buildPublicProfileLinks(user),
       avatarAssetId: user.avatarAssetId,
-      lastLoginAt: user.lastLoginAt,
+      lastLoginAt: user.lastLoginAt?.toISOString(),
+      createdAt: user.createdAt?.toISOString(),
+      updatedAt: user.updatedAt?.toISOString(),
       featureFlags: normalizeUserFeatureFlags((user.featureFlags || {}) as Partial<Record<UserFeatureKey, boolean>>)
     };
-    return dto as unknown as UserDto;
+    return dto as UserDto;
   }
 
   toMeDto(user: UserDocument): MeDto {
     const dto = {
       user: this.toUserDto(user)
     };
-    return dto as unknown as MeDto;
+    return dto;
   }
 
   async updatePasswordHash(userId: string, passwordHash: string): Promise<void> {

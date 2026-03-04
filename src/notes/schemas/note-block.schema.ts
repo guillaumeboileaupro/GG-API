@@ -38,7 +38,7 @@ export class NoteBlock {
   parentBlockId?: Types.ObjectId | null;
 
   @Prop({ type: Object, default: {} })
-  props!: Record<string, unknown>;
+  props!: Record<string, JsonValue>;
 
   @Prop({ type: String, default: '' })
   text!: string;

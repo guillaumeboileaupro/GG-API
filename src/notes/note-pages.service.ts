@@ -58,7 +58,7 @@ export class NotePagesService {
   }
 
   private buildStateFilter(userId: string, state?: NotePageState) {
-    const filter: Record<string, unknown> = { userId: this.toObjectId(userId) };
+    const filter: Record<string, JsonValue> = { userId: this.toObjectId(userId) };
     if (state === NotePageState.Archived) {
       filter.isArchived = true;
       filter.deletedAt = null;
@@ -71,7 +71,7 @@ export class NotePagesService {
     return filter;
   }
 
-  private flattenText(props: Record<string, unknown> | undefined): string {
+  private flattenText(props: Record<string, JsonValue> | undefined): string {
     if (!props) return '';
     const readRich = (rt?: RichText[]) => (rt || []).map((r) => r.text).join(' ');
     if (Array.isArray(props['richText'])) return readRich(props['richText'] as RichText[]);
@@ -85,7 +85,7 @@ export class NotePagesService {
   async listPages(userId: string, query: ListNotePagesDto) {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, query.pageSize ?? 50));
-    const filter: Record<string, unknown> = this.buildStateFilter(userId, query.state ?? NotePageState.Active);
+    const filter: Record<string, JsonValue> = this.buildStateFilter(userId, query.state ?? NotePageState.Active);
     if (query.parentId) filter.parentId = this.toObjectId(query.parentId, 'parentId');
     if (query.q) filter.$text = { $search: query.q };
 
@@ -296,7 +296,7 @@ export class NotePagesService {
   async createFromTemplate(userId: string, templateId: string, payload?: CreatePageFromTemplateDto) {
     const template = await this.templateModel.findOne({ _id: this.toObjectId(templateId), userId: this.toObjectId(userId) }).exec();
     if (!template) throw new NotFoundException('Template not found');
-    const skeleton = template.pageSkeleton as { title?: string; icon?: string; blocks?: Array<Record<string, unknown>> };
+    const skeleton = template.pageSkeleton as { title?: string; icon?: string; blocks?: Array<Record<string, JsonValue>> };
     const page = await this.pageModel.create({
       userId: this.toObjectId(userId),
       title: skeleton?.title ?? 'Sans titre',
@@ -310,7 +310,7 @@ export class NotePagesService {
       order: typeof b['order'] === 'number' ? b['order'] : index,
       parentBlockId: b['parentBlockTempId'] ? null : null,
       props: b['props'] ?? {},
-      text: this.flattenText((b['props'] ?? {}) as Record<string, unknown>)
+      text: this.flattenText((b['props'] ?? {}) as Record<string, JsonValue>)
     }));
     if (blocks.length) {
       await this.blockModel.insertMany(blocks);
@@ -345,7 +345,7 @@ export class NotePagesService {
   async restoreRevision(userId: string, pageId: string, revId: string) {
     const rev = await this.revisionModel.findOne({ _id: this.toObjectId(revId), userId: this.toObjectId(userId), pageId: this.toObjectId(pageId) }).exec();
     if (!rev) throw new NotFoundException('Revision not found');
-    const snapshot = rev.snapshot as { title?: string; icon?: string; blocks?: Array<Record<string, unknown>> };
+    const snapshot = rev.snapshot as { title?: string; icon?: string; blocks?: Array<Record<string, JsonValue>> };
     const page = await this.pageModel.findOne({ _id: this.toObjectId(pageId), userId: this.toObjectId(userId) }).exec();
     if (!page) throw new NotFoundException('Page not found');
     if (snapshot.title !== undefined) page.title = snapshot.title;
@@ -359,7 +359,7 @@ export class NotePagesService {
       order: typeof b['order'] === 'number' ? b['order'] : index,
       parentBlockId: this.toObjectId(b['parentBlockId'] as string | null, 'parentBlockId'),
       props: b['props'] ?? {},
-      text: this.flattenText((b['props'] ?? {}) as Record<string, unknown>)
+      text: this.flattenText((b['props'] ?? {}) as Record<string, JsonValue>)
     }));
     if (blocks.length) await this.blockModel.insertMany(blocks);
     return this.serializePage(page);

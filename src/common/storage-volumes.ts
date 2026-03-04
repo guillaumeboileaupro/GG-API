@@ -20,7 +20,7 @@ function normalizeMountPath(value: string) {
   return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
 }
 
-function normalizeStorageType(value: unknown): StorageVolumeConfig['storageType'] {
+function normalizeStorageType(value: JsonValue): StorageVolumeConfig['storageType'] {
   const normalized = String(value || '').toLowerCase().trim();
   if (normalized === 'nas' || normalized === 'ftp' || normalized === 'local') return normalized;
   return 'nas';
@@ -37,7 +37,7 @@ function parseVolumesFromEnv(): StorageVolumeConfig[] {
         const id = String(item.id || '').trim();
         const label = String(item.label || item.id || `Volume ${index + 1}`).trim();
         const mountPath = normalizeMountPath(String(item.mountPath || ''));
-        const storageType = normalizeStorageType((item as Record<string, unknown>)?.storageType);
+        const storageType = normalizeStorageType((item as Record<string, JsonValue>)?.storageType);
         if (!id || !mountPath) return null;
         return {
           id,

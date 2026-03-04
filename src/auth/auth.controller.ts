@@ -230,7 +230,7 @@ export class AuthController {
   }
 
   private getRequestId(req: Request): string | undefined {
-    const requestId = (req as Request & { requestId?: unknown }).requestId;
+    const requestId = (req as Request & { requestId?: JsonValue }).requestId;
     return typeof requestId === 'string' && requestId.trim() ? requestId.trim() : undefined;
   }
 }

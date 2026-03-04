@@ -150,7 +150,7 @@ export class CalendarService {
   }
 
   async listNotes(userId: string, query: CalendarNotesQueryDto) {
-    const filter: Record<string, unknown> = { userId };
+    const filter: Record<string, JsonValue> = { userId };
 
     if (query.relatedDate) {
       const dayStart = this.startOfDay(this.normalizeDate(query.relatedDate));
@@ -237,7 +237,7 @@ export class CalendarService {
 
   async search(userId: string, q: string, from?: string, to?: string) {
     const regex = new RegExp(q, 'i');
-    const eventFilter: Record<string, unknown> = {
+    const eventFilter: Record<string, JsonValue> = {
       userId,
       $or: [{ title: regex }, { description: regex }, { location: regex }, { notes: regex }]
     };
@@ -246,7 +246,7 @@ export class CalendarService {
       eventFilter.endAt = { $gte: this.normalizeDate(from) };
     }
 
-    const noteFilter: Record<string, unknown> = {
+    const noteFilter: Record<string, JsonValue> = {
       userId,
       $or: [{ title: regex }, { content: regex }]
     };

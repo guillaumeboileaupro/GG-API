@@ -69,7 +69,7 @@ export class SettingsController {
       });
       const output = stripAnsi(`${stdout ?? ''}\n${stderr ?? ''}`.trim());
       return { ok: true, exitCode: 0, durationMs: Date.now() - start, output };
-    } catch (error: unknown) {
+    } catch (error) {
       const err = error as { stdout?: string; stderr?: string; code?: number; message?: string };
       const output = stripAnsi(`${err.stdout ?? ''}\n${err.stderr ?? err.message ?? ''}`.trim());
       return {

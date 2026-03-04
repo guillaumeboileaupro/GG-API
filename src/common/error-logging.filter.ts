@@ -7,7 +7,7 @@ import { ErrorLogService } from './error-log.service';
 export class ErrorLoggingFilter implements ExceptionFilter {
   constructor(private readonly errorLogs: ErrorLogService) {}
 
-  catch(exception: unknown, host: ArgumentsHost): void {
+  catch(exception: JsonValue, host: ArgumentsHost): void {
     if (host.getType() !== 'http') {
       this.logNonHttpError(exception);
       return;
@@ -44,7 +44,7 @@ export class ErrorLoggingFilter implements ExceptionFilter {
     res.status(status).json(responseBody);
   }
 
-  private logNonHttpError(exception: unknown): void {
+  private logNonHttpError(exception: JsonValue): void {
     this.errorLogs.append({
       source: 'process',
       message: this.rawMessage(exception),
@@ -53,24 +53,24 @@ export class ErrorLoggingFilter implements ExceptionFilter {
     });
   }
 
-  private getStatusCode(exception: unknown): number {
+  private getStatusCode(exception: JsonValue): number {
     if (exception instanceof HttpException) {
       return exception.getStatus();
     }
     return HttpStatus.INTERNAL_SERVER_ERROR;
   }
 
-  private normalizeHttpExceptionBody(status: number, response: string | object): Record<string, unknown> {
+  private normalizeHttpExceptionBody(status: number, response: string | object): Record<string, JsonValue> {
     if (typeof response === 'string') {
       return { statusCode: status, message: response };
     }
     if (response && typeof response === 'object') {
-      return response as Record<string, unknown>;
+      return response as Record<string, JsonValue>;
     }
     return { statusCode: status, message: 'Request failed' };
   }
 
-  private extractMessage(exception: unknown, responseBody: Record<string, unknown>): string {
+  private extractMessage(exception: JsonValue, responseBody: Record<string, JsonValue>): string {
     const messageFromBody = responseBody.message;
     if (typeof messageFromBody === 'string' && messageFromBody.trim()) {
       return messageFromBody.trim();
@@ -84,7 +84,7 @@ export class ErrorLoggingFilter implements ExceptionFilter {
     return this.rawMessage(exception);
   }
 
-  private extractCode(responseBody: Record<string, unknown>): string | undefined {
+  private extractCode(responseBody: Record<string, JsonValue>): string | undefined {
     const explicitCode = responseBody.code;
     if (typeof explicitCode === 'string' && explicitCode.trim()) {
       return explicitCode.trim();
@@ -96,7 +96,7 @@ export class ErrorLoggingFilter implements ExceptionFilter {
     return undefined;
   }
 
-  private rawMessage(exception: unknown): string {
+  private rawMessage(exception: JsonValue): string {
     if (exception instanceof Error) {
       return exception.message || exception.name || 'Unhandled error';
     }

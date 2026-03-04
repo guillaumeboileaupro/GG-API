@@ -76,7 +76,7 @@ export class DriveService {
   async listFiles(ownerId: string, params: { folderId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }) {
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
-    const filter: Record<string, unknown> = {
+    const filter: Record<string, JsonValue> = {
       ownerId: new Types.ObjectId(ownerId),
       isFolder: false
     };
@@ -114,7 +114,7 @@ export class DriveService {
   async listFolders(ownerId: string, params: { parentId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }) {
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 200));
-    const filter: Record<string, unknown> = {
+    const filter: Record<string, JsonValue> = {
       ownerId: new Types.ObjectId(ownerId),
       isFolder: true
     };

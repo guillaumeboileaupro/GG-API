@@ -165,11 +165,11 @@ export class PhotosService {
       height = undefined;
     }
 
-    let exif: Record<string, unknown> | undefined;
+    let exif: Record<string, JsonValue> | undefined;
     let takenAt: string | undefined;
     try {
       const parsed = exifParser.create(buffer).parse();
-      exif = parsed.tags as Record<string, unknown>;
+      exif = parsed.tags as Record<string, JsonValue>;
       const taken = parsed.tags?.DateTimeOriginal as number | undefined;
       if (taken) {
         takenAt = new Date(taken * 1000).toISOString();
@@ -193,7 +193,7 @@ export class PhotosService {
   ): Promise<PaginatedResponseDto<PhotoDto>> {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 20));
-    const filter: Record<string, unknown> = {
+    const filter: Record<string, JsonValue> = {
       ownerId: new Types.ObjectId(ownerId),
       isDeleted: { $ne: true }
     };

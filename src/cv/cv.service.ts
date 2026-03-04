@@ -259,6 +259,221 @@ type ParsedResearchGateFromUrl = {
   projects: CvPublicationInputDto[];
 };
 
+type CvLegacyLinksDto = {
+  orcidId?: string;
+  orcidUrl?: string;
+  linkedinUrl?: string;
+  researchGateUrl?: string;
+  githubUrl?: string;
+  email?: string;
+};
+
+type CvLegacyExperienceDto = {
+  id: string;
+  title: string;
+  organization: string;
+  company: string;
+  startDate?: string;
+  endDate?: string;
+  description?: string;
+  logoUrl?: string;
+  source: CvDataSource;
+  hidden: boolean;
+};
+
+type CvLegacyEducationDto = {
+  id: string;
+  degree: string;
+  institution: string;
+  year?: string;
+  logoUrl?: string;
+  source: CvDataSource;
+  hidden: boolean;
+};
+
+type CvLegacyPublicationDto = {
+  id: string;
+  title: string;
+  venue?: string;
+  year?: string;
+  doi?: string;
+  url?: string;
+  source: CvDataSource;
+  hidden: boolean;
+};
+
+type CvLegacySkillDto = {
+  id: string;
+  name: string;
+  level?: string;
+  source: CvDataSource;
+  hidden: boolean;
+};
+
+type CvLegacyDto = {
+  id: string;
+  ownerId: string;
+  slug: string;
+  isPublic: boolean;
+  fullName: string;
+  subtitle?: string;
+  profileImageUrl?: string;
+  headline?: string;
+  location?: string;
+  affiliation?: string;
+  bio?: string;
+  language: string;
+  pdfUrl?: string;
+  links: CvLegacyLinksDto;
+  contactSummary?: string;
+  sourceSettings: {
+    orcid: boolean;
+    linkedin: boolean;
+    researchgate: boolean;
+  };
+  sectionsVisibility: {
+    about: boolean;
+    experience: boolean;
+    publications: boolean;
+    education: boolean;
+    skills: boolean;
+    contact: boolean;
+  };
+  experiences: CvLegacyExperienceDto[];
+  education: CvLegacyEducationDto[];
+  publications: CvLegacyPublicationDto[];
+  skills: CvLegacySkillDto[];
+  createdAt?: string;
+  updatedAt?: string;
+  title: string;
+  summary: string;
+  content: string;
+};
+
+type OrcidRecordPayload = {
+  person?: {
+    name?: {
+      'given-names'?: { value?: string };
+      'family-name'?: { value?: string };
+    };
+    biography?: { content?: string };
+  };
+  'activities-summary'?: {
+    employments?: {
+      'affiliation-group'?: Array<{
+        summaries?: Array<{
+          'employment-summary'?: OrcidEmploymentSummary;
+        }>;
+      }>;
+    };
+    educations?: {
+      'affiliation-group'?: Array<{
+        summaries?: Array<{
+          'education-summary'?: OrcidEducationSummary;
+        }>;
+      }>;
+    };
+    works?: {
+      group?: Array<{
+        'work-summary'?: OrcidWorkSummary[];
+      }>;
+    };
+  };
+};
+
+type GithubProfileApiResponse = {
+  login?: string;
+  name?: string;
+  avatar_url?: string;
+  bio?: string;
+  html_url?: string;
+  followers?: number;
+  following?: number;
+  public_repos?: number;
+};
+
+type GithubRepoApiResponse = {
+  name?: string;
+  full_name?: string;
+  html_url?: string;
+  description?: string;
+  language?: string;
+  stargazers_count?: number;
+  forks_count?: number;
+  updated_at?: string;
+};
+
+type CvJsonPrimitive = string | number | boolean | null;
+type CvJsonValue = CvJsonPrimitive | { [key: string]: CvJsonValue } | CvJsonValue[];
+type CvJsonRecord = { [key: string]: CvJsonValue };
+
+type HalDoc = {
+  title_s?: CvJsonValue;
+  producedDateY_i?: CvJsonValue;
+  journalTitle_s?: CvJsonValue;
+  doiId_s?: CvJsonValue;
+  authFullName_s?: CvJsonValue;
+  uri_s?: CvJsonValue;
+  docType_s?: CvJsonValue;
+};
+
+type HalPayload = {
+  response?: {
+    docs?: HalDoc[];
+  };
+};
+
+type CrossrefMessage = {
+  title?: CvJsonValue;
+  'container-title'?: CvJsonValue;
+  issued?: { 'date-parts'?: CvJsonValue[] };
+  'published-print'?: { 'date-parts'?: CvJsonValue[] };
+  'published-online'?: { 'date-parts'?: CvJsonValue[] };
+  URL?: string;
+  type?: string;
+};
+
+type CrossrefPayload = {
+  message?: CrossrefMessage;
+};
+
+type ThesesPayload = {
+  theses?: CvJsonRecord[];
+  items?: CvJsonRecord[];
+  results?: CvJsonRecord[];
+  response?: {
+    docs?: CvJsonRecord[];
+  };
+};
+
+type JsonLdNode = CvJsonRecord;
+
+type BrowserPageLike = {
+  goto: (url: string, options: { waitUntil: 'domcontentloaded'; timeout: number }) => Promise<void>;
+  waitForLoadState: (state: 'networkidle', options: { timeout: number }) => Promise<void>;
+  waitForTimeout: (timeoutMs: number) => Promise<void>;
+  content: () => Promise<string>;
+};
+
+type BrowserContextLike = {
+  addInitScript: (script: () => void) => Promise<void>;
+  newPage: () => Promise<BrowserPageLike>;
+  close: () => Promise<void>;
+};
+
+type BrowserLike = {
+  newContext: (options: Record<string, CvJsonValue>) => Promise<BrowserContextLike>;
+  close: () => Promise<void>;
+};
+
+type ChromiumLike = {
+  launch: (options: Record<string, CvJsonValue>) => Promise<BrowserLike>;
+};
+
+type PlaywrightLike = {
+  chromium?: ChromiumLike;
+};
+
 type CachedEntry<T> = {
   expiresAt: number;
   data: T;
@@ -274,7 +489,7 @@ type LinkedinOauthFlowState = {
 export class CvService {
   private readonly logger = new Logger(CvService.name);
   private readonly linkedinOauthStatePrefix = 'oauth:cv:linkedin:state:';
-  private readonly orcidRecordCache = new Map<string, CachedEntry<any>>();
+  private readonly orcidRecordCache = new Map<string, CachedEntry<OrcidRecordPayload>>();
   private readonly orcidWorksCache = new Map<string, CachedEntry<PublicOrcidWorksResponse>>();
   private readonly orcidProfileCache = new Map<string, CachedEntry<PublicOrcidProfileResponse>>();
   private readonly githubCache = new Map<string, CachedEntry<PublicCvGithubResponse>>();
@@ -298,17 +513,17 @@ export class CvService {
     private readonly stateStore: EphemeralStateService
   ) {}
 
-  async listLegacy(userId: string): Promise<any[]> {
+  async listLegacy(userId: string): Promise<CvLegacyDto[]> {
     const dto = await this.getMe(userId);
     return [dto];
   }
 
-  async getMe(userId: string): Promise<any> {
+  async getMe(userId: string): Promise<CvLegacyDto> {
     const profile = await this.ensureProfile(userId);
     return this.toDto(profile, false);
   }
 
-  async patchMe(userId: string, payload: UpdateCvProfileDto): Promise<any> {
+  async patchMe(userId: string, payload: UpdateCvProfileDto): Promise<CvLegacyDto> {
     const profile = await this.ensureProfile(userId);
 
     if (payload.slug !== undefined) {
@@ -445,7 +660,7 @@ export class CvService {
     };
   }
 
-  async importOrcid(userId: string, payload: ImportOrcidDto): Promise<any> {
+  async importOrcid(userId: string, payload: ImportOrcidDto): Promise<CvLegacyDto> {
     const profile = await this.ensureProfile(userId);
     const orcidId = this.normalizeOrcidId(payload.orcidId || profile.links.orcidId || '');
     if (!orcidId) {
@@ -471,11 +686,11 @@ export class CvService {
     return this.getMe(userId);
   }
 
-  async importLinkedin(userId: string, payload: ImportLinkedinDto): Promise<any> {
+  async importLinkedin(userId: string, payload: ImportLinkedinDto): Promise<CvLegacyDto> {
     const profile = await this.ensureProfile(userId);
     let linkedinUrl = profile.links.linkedinUrl || '';
     let extracted: ParsedLinkedinFromUrl | null = null;
-    let fetchError: unknown = null;
+    let fetchError = false;
 
     if (payload.linkedinUrl !== undefined) {
       linkedinUrl = this.normalizeLinkedinUrl(payload.linkedinUrl);
@@ -487,7 +702,7 @@ export class CvService {
       try {
         extracted = await this.fetchLinkedinPublicProfile(linkedinUrl);
       } catch (error) {
-        fetchError = error;
+        fetchError = true;
         extracted = this.inferLinkedinProfileFromUrl(linkedinUrl);
       }
       if (!this.hasMeaningfulLinkedinData(extracted)) {
@@ -534,11 +749,11 @@ export class CvService {
     return this.getMe(userId);
   }
 
-  async importResearchGate(userId: string, payload: ImportResearchGateDto): Promise<any> {
+  async importResearchGate(userId: string, payload: ImportResearchGateDto): Promise<CvLegacyDto> {
     const profile = await this.ensureProfile(userId);
     let researchGateUrl = profile.links.researchGateUrl || '';
     let extracted: ParsedResearchGateFromUrl | null = null;
-    let fetchError: unknown = null;
+    let fetchError = false;
 
     if (payload.researchGateUrl !== undefined) {
       researchGateUrl = this.normalizeResearchGateUrl(payload.researchGateUrl);
@@ -550,7 +765,7 @@ export class CvService {
       try {
         extracted = await this.fetchResearchGatePublicProfile(researchGateUrl);
       } catch (error) {
-        fetchError = error;
+        fetchError = true;
         extracted = this.inferResearchGateProfileFromUrl(researchGateUrl);
       }
       if (!this.hasMeaningfulResearchGateData(extracted)) {
@@ -586,7 +801,7 @@ export class CvService {
     return this.getMe(userId);
   }
 
-  async refresh(userId: string): Promise<any> {
+  async refresh(userId: string): Promise<CvLegacyDto> {
     const profile = await this.ensureProfile(userId);
 
     if (profile.sourceSettings.orcid && profile.links.orcidId) {
@@ -693,7 +908,7 @@ export class CvService {
     };
   }
 
-  validateHelperProfile(payload: unknown): {
+  validateHelperProfile(payload: object | undefined): {
     ok: boolean;
     errors: CvHelperValidationError[];
     profile: CvHelperProfile;
@@ -707,10 +922,10 @@ export class CvService {
     };
   }
 
-  async saveHelperProfile(userId: string, payload: unknown): Promise<{
+  async saveHelperProfile(userId: string, payload: object | undefined): Promise<{
     ok: true;
     profile: CvHelperProfile;
-    legacyCv: any;
+    legacyCv: CvLegacyDto;
   }> {
     const validated = this.validateHelperProfile(payload);
     if (!validated.ok) {
@@ -721,7 +936,7 @@ export class CvService {
     }
 
     const profile = await this.ensureProfile(userId);
-    profile.helperProfile = validated.profile as unknown as Record<string, unknown>;
+    profile.helperProfile = validated.profile as Record<string, CvJsonValue>;
     this.syncProfileFromHelper(profile, validated.profile);
     await profile.save();
 
@@ -834,7 +1049,7 @@ export class CvService {
     };
   }
 
-  async getPublicBySlug(slug: string): Promise<any> {
+  async getPublicBySlug(slug: string): Promise<CvLegacyDto> {
     const normalized = this.normalizeSlug(slug);
     const profile = await this.cvProfileModel.findOne({ slug: normalized, isPublic: true }).exec();
     if (!profile) {
@@ -843,7 +1058,7 @@ export class CvService {
     return this.toDto(profile, true);
   }
 
-  async getLatestPublic(): Promise<any> {
+  async getLatestPublic(): Promise<CvLegacyDto> {
     const profile = await this.cvProfileModel
       .findOne({ isPublic: true })
       .sort({ updatedAt: -1, createdAt: -1 })
@@ -973,8 +1188,8 @@ export class CvService {
         return disabledResponse;
       }
 
-      const profilePayload = (await profileResp.json()) as any;
-      const reposPayload = (await reposResp.json()) as any[];
+      const profilePayload = (await profileResp.json()) as GithubProfileApiResponse;
+      const reposPayload = (await reposResp.json()) as GithubRepoApiResponse[];
       const repositories = (Array.isArray(reposPayload) ? reposPayload : [])
         .map((repo) => ({
           name: this.trimOrEmpty(repo?.name || ''),
@@ -1103,10 +1318,10 @@ export class CvService {
         };
       }
 
-      const payload = (await response.json()) as any;
+      const payload = (await response.json()) as HalPayload;
       const docs = Array.isArray(payload?.response?.docs) ? payload.response.docs : [];
       const publications: PublicCvHalPublication[] = docs
-        .map((doc: any) => {
+        .map((doc) => {
           const title = this.firstString(doc?.title_s) || '';
           if (!title) return null;
           const year = this.firstString(doc?.producedDateY_i) || '';
@@ -1196,7 +1411,7 @@ export class CvService {
       try {
         const response = await fetch(url, { headers: { Accept: 'application/json' } });
         if (!response.ok) continue;
-        const payload = (await response.json()) as any;
+        const payload = (await response.json()) as ThesesPayload;
         const extracted = this.extractTheses(payload);
         if (extracted.length) {
           theses.push(...extracted);
@@ -1385,7 +1600,7 @@ export class CvService {
     };
   }
 
-  private async fetchOrcidRecord(orcidId: string): Promise<any> {
+  private async fetchOrcidRecord(orcidId: string): Promise<OrcidRecordPayload> {
     const cached = this.getCached(this.orcidRecordCache, orcidId);
     if (cached) {
       return cached.data;
@@ -1404,7 +1619,7 @@ export class CvService {
       throw new BadRequestException('Unable to fetch ORCID data');
     }
 
-    const payload = (await response.json()) as any;
+    const payload = (await response.json()) as OrcidRecordPayload;
     this.orcidRecordCache.set(orcidId, {
       expiresAt: Date.now() + ORCID_CACHE_TTL_MS,
       data: payload
@@ -1413,7 +1628,7 @@ export class CvService {
   }
 
   private parseOrcidProfile(
-    payload: any,
+    payload: OrcidRecordPayload,
     experiences?: CvExperienceInputDto[],
     education?: CvEducationInputDto[]
   ): ParsedOrcidProfile {
@@ -1436,7 +1651,7 @@ export class CvService {
     };
   }
 
-  private parseOrcidExperiences(payload: any): CvExperienceInputDto[] {
+  private parseOrcidExperiences(payload: OrcidRecordPayload): CvExperienceInputDto[] {
     const employmentGroups = payload?.['activities-summary']?.employments?.['affiliation-group'] || [];
     const experiences: CvExperienceInputDto[] = [];
 
@@ -1460,7 +1675,7 @@ export class CvService {
     return experiences;
   }
 
-  private parseOrcidEducation(payload: any): CvEducationInputDto[] {
+  private parseOrcidEducation(payload: OrcidRecordPayload): CvEducationInputDto[] {
     const educationGroups = payload?.['activities-summary']?.educations?.['affiliation-group'] || [];
     const education: CvEducationInputDto[] = [];
 
@@ -1479,7 +1694,7 @@ export class CvService {
     return education;
   }
 
-  private parseOrcidPublications(payload: any): CvPublicationInputDto[] {
+  private parseOrcidPublications(payload: OrcidRecordPayload): CvPublicationInputDto[] {
     const worksGroups = payload?.['activities-summary']?.works?.group || [];
     const publications: CvPublicationInputDto[] = [];
 
@@ -1509,7 +1724,7 @@ export class CvService {
     return publications;
   }
 
-  private async parseAndEnrichOrcidWorks(payload: any): Promise<PublicOrcidWork[]> {
+  private async parseAndEnrichOrcidWorks(payload: OrcidRecordPayload): Promise<PublicOrcidWork[]> {
     const baseWorks = this.parseOrcidPublications(payload);
     const enriched = await Promise.all(
       baseWorks.map(async (item) => {
@@ -1564,8 +1779,8 @@ export class CvService {
         return null;
       }
 
-      const payload = (await response.json()) as any;
-      const message = payload?.message || {};
+      const payload = (await response.json()) as CrossrefPayload;
+      const message = payload?.message;
       const metadata = {
         title: this.trimOrEmpty(Array.isArray(message?.title) ? message.title[0] || '' : ''),
         journal: this.trimOrEmpty(Array.isArray(message?.['container-title']) ? message['container-title'][0] || '' : ''),
@@ -1584,7 +1799,7 @@ export class CvService {
     }
   }
 
-  private parseCrossrefYear(message: any): string | undefined {
+  private parseCrossrefYear(message: CrossrefMessage | undefined): string | undefined {
     const dateParts =
       message?.issued?.['date-parts']?.[0] ||
       message?.['published-print']?.['date-parts']?.[0] ||
@@ -1624,7 +1839,7 @@ export class CvService {
     };
   }
 
-  private mapLegacyDtoToHelperProfile(dto: any): CvHelperProfile {
+  private mapLegacyDtoToHelperProfile(dto: CvLegacyDto): CvHelperProfile {
     const links = (dto?.links || {}) as Record<string, string | undefined>;
     const fullName = this.trimOrEmpty(dto?.fullName || dto?.title || '');
     const orcid = this.trimOrEmpty(links.orcidUrl || links.orcidId || '');
@@ -1632,7 +1847,7 @@ export class CvService {
     const thesesUrl = this.trimOrEmpty(links.theses || '');
 
     const education = Array.isArray(dto?.education)
-      ? dto.education.map((item: any) => ({
+      ? dto.education.map((item) => ({
           school: this.trimOrEmpty(item?.institution || ''),
           degree: this.trimOrEmpty(item?.degree || ''),
           field: '',
@@ -1645,7 +1860,7 @@ export class CvService {
       : [];
 
     const experience = Array.isArray(dto?.experiences)
-      ? dto.experiences.map((item: any) => {
+      ? dto.experiences.map((item) => {
           const split = this.splitDescriptionAndBullets(this.trimOrEmpty(item?.description || ''));
           return {
             company: this.trimOrEmpty(item?.organization || item?.company || ''),
@@ -1660,7 +1875,7 @@ export class CvService {
         })
       : [];
 
-    const skillsRaw = Array.isArray(dto?.skills) ? dto.skills.map((item: any) => this.trimOrEmpty(item?.name || '')) : [];
+    const skillsRaw = Array.isArray(dto?.skills) ? dto.skills.map((item) => this.trimOrEmpty(item?.name || '')) : [];
     const skills = {
       languages: this.pickSkills(skillsRaw, ['english', 'french', 'spanish', 'german', 'italian', 'mandarin']),
       programming: this.pickSkills(skillsRaw, ['typescript', 'javascript', 'python', 'java', 'go', 'rust', 'sql']),
@@ -1668,7 +1883,7 @@ export class CvService {
     };
 
     const publications = Array.isArray(dto?.publications)
-      ? dto.publications.map((item: any) => ({
+      ? dto.publications.map((item) => ({
           title: this.trimOrEmpty(item?.title || ''),
           authors: [],
           venue: this.trimOrEmpty(item?.venue || ''),
@@ -1696,11 +1911,11 @@ export class CvService {
           theses: thesesUrl || undefined
         }
       },
-      education: education.filter((item: any) => item.school || item.degree),
-      experience: experience.filter((item: any) => item.company || item.role),
+      education: education.filter((item) => item.school || item.degree),
+      experience: experience.filter((item) => item.company || item.role),
       skills,
       projects: [],
-      publications: publications.filter((item: any) => item.title),
+      publications: publications.filter((item) => item.title),
       theses: [],
       interests: [],
       contact: {
@@ -1949,7 +2164,7 @@ export class CvService {
     return '';
   }
 
-  private normalizeDateValue(value: unknown): string {
+  private normalizeDateValue(value: CvJsonValue | undefined): string {
     const raw = this.trimOrEmpty(String(value || ''));
     if (!raw) return '';
 
@@ -1991,7 +2206,7 @@ export class CvService {
     return year;
   }
 
-  private extractYearOnly(value: unknown): string {
+  private extractYearOnly(value: CvJsonValue | undefined): string {
     const normalized = this.normalizeDateValue(value);
     const match = normalized.match(/\b(19|20)\d{2}\b/);
     return match?.[0] || '';
@@ -2525,11 +2740,12 @@ export class CvService {
         throw new BadRequestException('Profile URL returned empty content');
       }
       return html.slice(0, CV_PROFILE_FETCH_MAX_HTML_BYTES);
-    } catch (error: any) {
+    } catch (error) {
       if (error instanceof BadRequestException) {
         throw error;
       }
-      if (error?.name === 'AbortError') {
+      const errorName = error instanceof Error ? error.name : '';
+      if (errorName === 'AbortError') {
         if (shouldTryBrowserFallback) {
           const browserHtml = await this.fetchProfileHtmlViaBrowser(url);
           if (browserHtml) {
@@ -2556,16 +2772,16 @@ export class CvService {
   }
 
   private async fetchProfileHtmlViaBrowser(url: string): Promise<string | null> {
-    let browser: any = null;
-    let context: any = null;
+    let browser: BrowserLike | null = null;
+    let context: BrowserContextLike | null = null;
     try {
       const requireFn = Function('return require')() as NodeJS.Require;
-      let playwright: any = null;
+      let playwright: PlaywrightLike | null = null;
       try {
-        playwright = requireFn('playwright');
+        playwright = requireFn('playwright') as PlaywrightLike;
       } catch (_error) {
         try {
-          playwright = requireFn('playwright-core');
+          playwright = requireFn('playwright-core') as PlaywrightLike;
         } catch (_innerError) {
           return null;
         }
@@ -2574,7 +2790,7 @@ export class CvService {
       const chromium = playwright?.chromium;
       if (!chromium) return null;
 
-      const launchOptions: Record<string, unknown> = {
+      const launchOptions: Record<string, CvJsonValue> = {
         headless: true,
         args: [
           '--no-sandbox',
@@ -2697,9 +2913,9 @@ export class CvService {
     return this.cleanHtmlText(match?.[1] || '');
   }
 
-  private extractJsonLdNodes(html: string): Array<Record<string, any>> {
+  private extractJsonLdNodes(html: string): JsonLdNode[] {
     const scriptRegex = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-    const nodes: Array<Record<string, any>> = [];
+    const nodes: JsonLdNode[] = [];
     let match: RegExpExecArray | null = null;
 
     while ((match = scriptRegex.exec(html)) !== null) {
@@ -3147,19 +3363,19 @@ export class CvService {
     return parts.every((part) => /^[A-Za-zÀ-ÖØ-öø-ÿ'.-]+$/.test(part));
   }
 
-  private flattenJsonLdNodes(value: unknown): Array<Record<string, any>> {
+  private flattenJsonLdNodes(value: CvJsonValue | undefined): JsonLdNode[] {
     if (!value) return [];
     if (Array.isArray(value)) {
       return value.flatMap((item) => this.flattenJsonLdNodes(item));
     }
     if (typeof value !== 'object') return [];
-    const record = value as Record<string, any>;
+    const record = value as JsonLdNode;
     const current = [record];
-    const graph = Array.isArray(record['@graph']) ? record['@graph'].flatMap((item: unknown) => this.flattenJsonLdNodes(item)) : [];
+    const graph = Array.isArray(record['@graph']) ? record['@graph'].flatMap((item) => this.flattenJsonLdNodes(item)) : [];
     return [...current, ...graph];
   }
 
-  private isJsonLdType(node: Record<string, any>, expectedType: string): boolean {
+  private isJsonLdType(node: JsonLdNode, expectedType: string): boolean {
     const type = node?.['@type'];
     const expected = expectedType.toLowerCase();
     if (typeof type === 'string') {
@@ -3171,7 +3387,7 @@ export class CvService {
     return false;
   }
 
-  private extractEntityName(value: unknown): string {
+  private extractEntityName(value: CvJsonValue | undefined): string {
     if (!value) return '';
     if (typeof value === 'string') {
       return this.cleanHtmlText(value);
@@ -3184,7 +3400,7 @@ export class CvService {
       return '';
     }
     if (typeof value === 'object') {
-      const record = value as Record<string, unknown>;
+      const record = value as CvJsonRecord;
       return (
         this.cleanHtmlText(this.firstString(record['name'])) ||
         this.cleanHtmlText(this.firstString(record['legalName'])) ||
@@ -3195,7 +3411,7 @@ export class CvService {
   }
 
   private extractPublicationFromJsonLd(
-    node: Record<string, any>,
+    node: JsonLdNode,
     source: 'rg' | 'orcid' | 'linkedin' | 'manual'
   ): CvPublicationInputDto | null {
     const title =
@@ -3230,7 +3446,7 @@ export class CvService {
     };
   }
 
-  private extractDoiFromIdentifier(identifier: unknown): string {
+  private extractDoiFromIdentifier(identifier: CvJsonValue | undefined): string {
     if (!identifier) return '';
     if (typeof identifier === 'string') {
       return this.normalizeDoi(identifier);
@@ -3243,7 +3459,7 @@ export class CvService {
       return '';
     }
     if (typeof identifier === 'object') {
-      const record = identifier as Record<string, unknown>;
+      const record = identifier as CvJsonRecord;
       const propertyId = this.trimOrEmpty(this.firstString(record['propertyID']) || '').toLowerCase();
       const value =
         this.trimOrEmpty(this.firstString(record['value']) || this.firstString(record['name']) || this.firstString(record['url']) || '');
@@ -3488,9 +3704,9 @@ export class CvService {
       throw new BadRequestException('LinkedIn token exchange failed');
     }
 
-    let parsed: Record<string, unknown> = {};
+    let parsed: CvJsonRecord = {};
     try {
-      parsed = JSON.parse(raw || '{}') as Record<string, unknown>;
+      parsed = JSON.parse(raw || '{}') as CvJsonRecord;
     } catch (_error) {
       parsed = {};
     }
@@ -3522,7 +3738,7 @@ export class CvService {
     try {
       const response = await fetch('https://api.linkedin.com/v2/userinfo', { method: 'GET', headers });
       if (response.ok) {
-        const json = (await response.json()) as Record<string, unknown>;
+        const json = (await response.json()) as CvJsonRecord;
         const name = this.trimOrEmpty(String(json['name'] || ''));
         const given = this.trimOrEmpty(String(json['given_name'] || ''));
         const family = this.trimOrEmpty(String(json['family_name'] || ''));
@@ -3543,7 +3759,7 @@ export class CvService {
         { method: 'GET', headers }
       );
       if (response.ok) {
-        const json = (await response.json()) as Record<string, unknown>;
+        const json = (await response.json()) as CvJsonRecord;
         const first = this.trimOrEmpty(String(json['localizedFirstName'] || ''));
         const last = this.trimOrEmpty(String(json['localizedLastName'] || ''));
         const composed = [first, last].filter(Boolean).join(' ').trim();
@@ -3744,18 +3960,18 @@ export class CvService {
     }
   ): Promise<void> {
     const ownerId = new Types.ObjectId(userId);
-    const tasks: Array<Promise<any>> = [];
+    const tasks: Array<Promise<void>> = [];
     if (scopes.experiences) {
-      tasks.push(this.cvExperienceModel.deleteMany({ userId: ownerId, source }).exec());
+      tasks.push(this.cvExperienceModel.deleteMany({ userId: ownerId, source }).exec().then(() => undefined));
     }
     if (scopes.education) {
-      tasks.push(this.cvEducationModel.deleteMany({ userId: ownerId, source }).exec());
+      tasks.push(this.cvEducationModel.deleteMany({ userId: ownerId, source }).exec().then(() => undefined));
     }
     if (scopes.publications) {
-      tasks.push(this.cvPublicationModel.deleteMany({ userId: ownerId, source }).exec());
+      tasks.push(this.cvPublicationModel.deleteMany({ userId: ownerId, source }).exec().then(() => undefined));
     }
     if (scopes.skills) {
-      tasks.push(this.cvSkillModel.deleteMany({ userId: ownerId, source }).exec());
+      tasks.push(this.cvSkillModel.deleteMany({ userId: ownerId, source }).exec().then(() => undefined));
     }
     if (tasks.length) {
       await Promise.all(tasks);
@@ -4109,7 +4325,7 @@ export class CvService {
     return this.resolveCvAuthorName();
   }
 
-  private firstString(value: unknown): string {
+  private firstString(value: CvJsonValue | undefined): string {
     if (typeof value === 'string') return value.trim();
     if (typeof value === 'number' || typeof value === 'boolean') return String(value);
     if (Array.isArray(value)) {
@@ -4121,7 +4337,7 @@ export class CvService {
     return '';
   }
 
-  private stringList(value: unknown): string[] {
+  private stringList(value: CvJsonValue | undefined): string[] {
     if (Array.isArray(value)) {
       return value.map((item) => this.firstString(item)).filter(Boolean);
     }
@@ -4129,24 +4345,25 @@ export class CvService {
     return item ? [item] : [];
   }
 
-  private extractTheses(payload: any): PublicCvThesisItem[] {
+  private extractTheses(payload: ThesesPayload): PublicCvThesisItem[] {
     const candidates = [
       payload?.theses,
       payload?.items,
       payload?.results,
       payload?.response?.docs
     ];
-    let entries: any[] = [];
+    let entries: CvJsonRecord[] = [];
     for (const candidate of candidates) {
       if (Array.isArray(candidate) && candidate.length) {
-        entries = candidate;
+        entries = candidate
+          .filter((item): item is CvJsonRecord => Boolean(item) && typeof item === 'object' && !Array.isArray(item));
         break;
       }
     }
     if (!entries.length) return [];
 
     return entries
-      .map((item: any) => {
+      .map((item) => {
         const title =
           this.firstString(item?.title) ||
           this.firstString(item?.titre) ||
@@ -4214,7 +4431,7 @@ export class CvService {
     }
   }
 
-  private async toDto(profile: CvProfileDocument, isPublic: boolean): Promise<any> {
+  private async toDto(profile: CvProfileDocument, isPublic: boolean): Promise<CvLegacyDto> {
     const userId = profile.userId.toString();
     const sectionsVisibility = {
       about: profile.sectionsVisibility?.about !== false,
@@ -4258,7 +4475,7 @@ export class CvService {
     const resolvedLocation = this.trimOrEmpty(profile.affiliation || '');
     const resolvedContactSummary = this.trimOrEmpty(profile.bio || '');
 
-    const dto: any = {
+    const dto: CvLegacyDto = {
       id: profile._id.toString(),
       ownerId: userId,
       slug: profile.slug,

@@ -7,7 +7,7 @@ import {
   CvSkillInputDto
 } from './update-cv.dto';
 
-const normalizeProfileUrlInput = (value: unknown): string | undefined => {
+const normalizeProfileUrlInput = (value: JsonValue): string | undefined => {
   const raw = String(value ?? '').trim();
   if (!raw) return undefined;
   if (/^[a-z]+:\/\//i.test(raw)) return raw;

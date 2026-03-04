@@ -110,7 +110,7 @@ export class PhotoAiService {
       if (!response.ok) {
         return null;
       }
-      const payload = (await response.json()) as Record<string, unknown>;
+      const payload = (await response.json()) as Record<string, JsonValue>;
       const keywords = this.parseRemoteKeywords(payload);
       const caption = this.safeText(payload.caption) || this.safeText(payload.description) || '';
       if (!keywords.length && !caption) {
@@ -128,7 +128,7 @@ export class PhotoAiService {
     }
   }
 
-  private parseRemoteKeywords(payload: Record<string, unknown>): PhotoAiKeywordScore[] {
+  private parseRemoteKeywords(payload: Record<string, JsonValue>): PhotoAiKeywordScore[] {
     const direct = this.toKeywordArray(payload.keywords);
     if (direct.length) return direct;
 
@@ -139,7 +139,7 @@ export class PhotoAiService {
     return labels.slice(0, 20);
   }
 
-  private toKeywordArray(value: unknown): PhotoAiKeywordScore[] {
+  private toKeywordArray(value: JsonValue): PhotoAiKeywordScore[] {
     if (!Array.isArray(value)) return [];
     const parsed = value
       .map((item) => {
@@ -147,7 +147,7 @@ export class PhotoAiService {
           return { label: item, score: 0.7 };
         }
         if (!item || typeof item !== 'object') return null;
-        const source = item as Record<string, unknown>;
+        const source = item as Record<string, JsonValue>;
         const label = this.safeText(source.label) || this.safeText(source.keyword) || this.safeText(source.name);
         if (!label) return null;
         const numericScore = this.safeNumber(source.score) ?? this.safeNumber(source.confidence) ?? 0.6;
@@ -269,18 +269,18 @@ export class PhotoAiService {
       .trim();
   }
 
-  private toStringArray(value: unknown): string[] {
+  private toStringArray(value: JsonValue): string[] {
     if (!Array.isArray(value)) return [];
     return value
       .map((item) => (typeof item === 'string' ? item.trim() : ''))
       .filter(Boolean);
   }
 
-  private safeText(value: unknown): string {
+  private safeText(value: JsonValue): string {
     return typeof value === 'string' ? value.trim() : '';
   }
 
-  private safeNumber(value: unknown): number | null {
+  private safeNumber(value: JsonValue): number | null {
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value === 'string' && value.trim()) {
       const parsed = Number(value);

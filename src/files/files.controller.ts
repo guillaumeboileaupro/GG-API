@@ -61,7 +61,7 @@ export class FilesController {
     @CurrentUser() user: { userId: string },
     @UploadedFile() file: Express.Multer.File,
     @Body() body: UploadFileDto
-  ): Promise<any> {
+  ) {
     try {
       return await this.filesService.upload(user.userId, file, body.path);
     } finally {
@@ -73,7 +73,7 @@ export class FilesController {
   async list(
     @CurrentUser() user: { userId: string },
     @Query() query: ListFilesQueryDto
-  ): Promise<any> {
+  ) {
     return this.filesService.list(user.userId, query.path);
   }
 
@@ -102,7 +102,7 @@ export class FilesController {
   async createFolder(
     @CurrentUser() user: { userId: string },
     @Body() body: CreateFolderDto
-  ): Promise<any> {
+  ) {
     return this.filesService.createFolder(user.userId, body.path);
   }
 
@@ -110,7 +110,7 @@ export class FilesController {
   async remove(
     @CurrentUser() user: { userId: string },
     @Query() query: DeleteFileQueryDto
-  ): Promise<any> {
+  ) {
     return this.filesService.deletePath(user.userId, query.path);
   }
 
@@ -118,7 +118,7 @@ export class FilesController {
   async move(
     @CurrentUser() user: { userId: string },
     @Body() body: MoveFileDto
-  ): Promise<any> {
+  ) {
     const from = body.from ?? body.fromPath;
     const to = body.to ?? body.toPath;
 
@@ -133,7 +133,7 @@ export class FilesController {
   async inspectZip(
     @CurrentUser() user: { userId: string },
     @Query() query: InspectZipQueryDto
-  ): Promise<any> {
+  ) {
     return this.filesService.inspectZip(user.userId, query.path);
   }
 
@@ -141,7 +141,7 @@ export class FilesController {
   async extractZip(
     @CurrentUser() user: { userId: string },
     @Body() body: ExtractZipDto
-  ): Promise<any> {
+  ) {
     return this.filesService.extractZip(user.userId, body.zipPath, body.destinationPath, body.entries || []);
   }
 }

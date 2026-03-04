@@ -269,7 +269,7 @@ export class AdminStorageRedundancyService {
         output: stripAnsi(`${stdout || ''}\n${stderr || ''}`.trim()),
         command
       };
-    } catch (error: unknown) {
+    } catch (error) {
       const err = error as { stdout?: string; stderr?: string; code?: number | string; message?: string };
       const exitCode = typeof err.code === 'number' ? err.code : 1;
       return {
@@ -305,7 +305,7 @@ export class AdminStorageRedundancyService {
           repair: repairRun
         }
       };
-    } catch (error: unknown) {
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Unable to read redundancy runs from MongoDB: ${message}`);
       return {
@@ -388,7 +388,7 @@ export class AdminStorageRedundancyService {
 
     try {
       await this.runModel.create(payload);
-    } catch (error: unknown) {
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(`Unable to persist redundancy run in MongoDB: ${message}`);
       throw new InternalServerErrorException('Unable to persist redundancy run in MongoDB');
