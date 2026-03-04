@@ -132,6 +132,18 @@ export class WeatherProviderMeteoFrance {
   }
 
   private async resolvePlace(query: string, token: string): Promise<MeteoFrancePlace> {
+    const coords = this.tryParseCoordinates(query);
+    if (coords) {
+      return {
+        name: 'Current location',
+        region: '',
+        country: '',
+        insee: '',
+        lat: coords.lat,
+        lon: coords.lon
+      };
+    }
+
     const candidates = [
       `${this.baseUrl}/v2/places?search=${encodeURIComponent(query)}&token=${encodeURIComponent(token)}`,
       `${this.baseUrl}/v2/place?search=${encodeURIComponent(query)}&token=${encodeURIComponent(token)}`
@@ -159,6 +171,16 @@ export class WeatherProviderMeteoFrance {
       error: 'weather_location_not_found',
       message: `City not found: ${query}`
     });
+  }
+
+  private tryParseCoordinates(query: string): { lat: number; lon: number } | null {
+    const match = query.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+    if (!match) return null;
+    const lat = Number(match[1]);
+    const lon = Number(match[2]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    return { lat, lon };
   }
 
   private normalizePlaces(input: unknown): MeteoFrancePlace[] {
