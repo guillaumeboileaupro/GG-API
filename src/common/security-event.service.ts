@@ -19,7 +19,7 @@ export type SecurityEventInput = {
   path?: string;
   method?: string;
   userAgent?: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, JsonValue>;
 };
 
 export type SecurityEventListParams = {
@@ -41,7 +41,7 @@ export class SecurityEventService implements OnModuleInit {
       : 15552000;
     try {
       await this.eventModel.collection.createIndex({ timestamp: 1 }, { expireAfterSeconds: ttl });
-    } catch (error: unknown) {
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Unable to ensure TTL index for security events: ${message}`);
     }
@@ -65,7 +65,7 @@ export class SecurityEventService implements OnModuleInit {
 
     try {
       await this.eventModel.create(payload);
-    } catch (error: unknown) {
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Unable to persist security event '${payload.type}': ${message}`);
     }
@@ -112,7 +112,7 @@ export class SecurityEventService implements OnModuleInit {
           windowMs
         }
       });
-    } catch (error: unknown) {
+    } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Unable to evaluate security spike for '${sourceType}': ${message}`);
     }
@@ -120,7 +120,7 @@ export class SecurityEventService implements OnModuleInit {
 
   async list(params?: SecurityEventListParams): Promise<SecurityEventDocument[]> {
     const safeLimit = this.normalizeLimit(params?.limit);
-    const query: Record<string, unknown> = {};
+    const query: Record<string, JsonValue> = {};
     if (params?.severity) {
       query.severity = params.severity;
     }

@@ -150,11 +150,11 @@ export class AdminMakeLogsService {
 
   private parseLogLine(line: string): AdminMakeLogDto | null {
     try {
-      const data: unknown = JSON.parse(line);
+      const data: JsonValue = JSON.parse(line);
       if (!data || typeof data !== 'object') {
         return null;
       }
-      const item = data as Record<string, unknown>;
+      const item = data as Record<string, JsonValue>;
       const status = item.status === 'success' ? 'success' : item.status === 'failure' ? 'failure' : null;
       if (!status) {
         return null;
@@ -179,11 +179,11 @@ export class AdminMakeLogsService {
     }
   }
 
-  private toString(value: unknown): string {
+  private toString(value: JsonValue): string {
     return typeof value === 'string' ? value : '';
   }
 
-  private toNumber(value: unknown): number {
+  private toNumber(value: JsonValue): number {
     return typeof value === 'number' && Number.isFinite(value) ? value : 0;
   }
 

@@ -14,40 +14,40 @@ export class CvPublicController {
 
   @Get('cv/github')
   @Get('public/cv/github')
-  async getPublicGithub(@Req() request: Request): Promise<any> {
+  async getPublicGithub(@Req() request: Request) {
     this.assertRateLimit(request);
     return this.cvService.getPublicGithub();
   }
 
   @Get('cv/hal')
   @Get('public/cv/hal')
-  async getPublicHal(@Req() request: Request): Promise<any> {
+  async getPublicHal(@Req() request: Request) {
     this.assertRateLimit(request);
     return this.cvService.getPublicHal();
   }
 
   @Get('cv/thesis')
   @Get('public/cv/thesis')
-  async getPublicThesis(@Req() request: Request): Promise<any> {
+  async getPublicThesis(@Req() request: Request) {
     this.assertRateLimit(request);
     return this.cvService.getPublicThesis();
   }
 
   @Get('cv/profile-json')
   @Get('public/cv/profile-json')
-  async getPublicProfileJson(): Promise<any> {
+  async getPublicProfileJson() {
     return this.cvService.getPublicHelperProfile();
   }
 
   @Get('cv/latest')
   @Get('public/cv/latest')
-  async getLatestPublicCv(): Promise<any> {
+  async getLatestPublicCv() {
     return this.cvService.getLatestPublic();
   }
 
   @Get('cv/:slug')
   @Get('public/cv/:slug')
-  async getPublicBySlug(@Param('slug') slug: string): Promise<any> {
+  async getPublicBySlug(@Param('slug') slug: string) {
     return this.cvService.getPublicBySlug(slug);
   }
 
@@ -55,7 +55,7 @@ export class CvPublicController {
   async getPublicOrcidWorks(
     @Query('orcid') orcid: string | undefined,
     @Req() request: Request
-  ): Promise<any> {
+  ) {
     this.assertRateLimit(request);
     return this.cvService.getPublicOrcidWorks(orcid);
   }
@@ -64,7 +64,7 @@ export class CvPublicController {
   async getPublicOrcidProfile(
     @Query('orcid') orcid: string | undefined,
     @Req() request: Request
-  ): Promise<any> {
+  ) {
     this.assertRateLimit(request);
     return this.cvService.getPublicOrcidProfile(orcid);
   }

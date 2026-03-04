@@ -42,14 +42,13 @@ export class GroupsService {
   }
 
   toGroupDto(group: GroupDocument): GroupDto {
-    const dto = {
+    const dto: GroupDto = {
       id: group._id.toString(),
       ownerId: group.ownerId.toString(),
       name: group.name,
       description: group.description,
-      createdAt: group.createdAt,
-      updatedAt: group.updatedAt
+      createdAt: group.createdAt?.toISOString()
     };
-    return dto as unknown as GroupDto;
+    return dto;
   }
 }

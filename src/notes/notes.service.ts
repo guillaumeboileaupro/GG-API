@@ -85,7 +85,7 @@ export class NotesService {
   }
 
   private buildStateFilter(userId: string, state?: NoteState) {
-    const filter: Record<string, unknown> = { userId: this.toObjectId(userId) };
+    const filter: Record<string, JsonValue> = { userId: this.toObjectId(userId) };
     if (state === NoteState.Archived) {
       filter.isArchived = true;
       filter.deletedAt = null;
@@ -139,7 +139,7 @@ export class NotesService {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, query.pageSize ?? 50));
     const state = query.state ?? NoteState.Active;
-    const filter: Record<string, unknown> = this.buildStateFilter(userId, state);
+    const filter: Record<string, JsonValue> = this.buildStateFilter(userId, state);
 
     if (query.folderId) {
       filter.folderId = this.toObjectId(query.folderId);

@@ -83,7 +83,9 @@ type MeteoFrancePlace = {
   lon: number;
 };
 
-type JsonRecord = Record<string, unknown>;
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonRecord | JsonValue[];
+type JsonRecord = Record<string, JsonValue>;
 
 @Injectable()
 export class WeatherProviderMeteoFrance {
@@ -149,7 +151,7 @@ export class WeatherProviderMeteoFrance {
       `${this.baseUrl}/v2/place?search=${encodeURIComponent(query)}&token=${encodeURIComponent(token)}`
     ];
 
-    let lastError: unknown = null;
+    let lastError: Error | null = null;
     for (const url of candidates) {
       try {
         const data = await this.fetchJson(url);
@@ -159,7 +161,7 @@ export class WeatherProviderMeteoFrance {
           return selected;
         }
       } catch (error) {
-        lastError = error;
+        lastError = error instanceof Error ? error : new Error(String(error));
       }
     }
 
@@ -183,7 +185,7 @@ export class WeatherProviderMeteoFrance {
     return { lat, lon };
   }
 
-  private normalizePlaces(input: unknown): MeteoFrancePlace[] {
+  private normalizePlaces(input: JsonValue | undefined): MeteoFrancePlace[] {
     const values = this.toArray(input);
     const direct = values.length ? values : this.toArray(this.pickUnknown(input, ['places', 'features', 'results', 'cities']));
 
@@ -234,7 +236,7 @@ export class WeatherProviderMeteoFrance {
     return places as MeteoFrancePlace[];
   }
 
-  private normalizeDays(raw: unknown): WeatherForecastDayDto[] {
+  private normalizeDays(raw: JsonValue | undefined): WeatherForecastDayDto[] {
     const dailyRaw = this.toArray(this.pickUnknown(raw, ['daily_forecast', 'forecast_daily', 'daily']));
     const hourlyRaw = this.toArray(this.pickUnknown(raw, ['hourly_forecast', 'forecast', 'hourly']));
     const hours = hourlyRaw.map((item) => this.mapHour(item)).filter((item) => item.time);
@@ -381,7 +383,7 @@ export class WeatherProviderMeteoFrance {
     };
   }
 
-  private mapHour(item: unknown): WeatherHourDto {
+  private mapHour(item: JsonValue | undefined): WeatherHourDto {
     const record = this.asRecord(item);
     const time =
       this.pickString(record, ['time', 'iso8601', 'datetime']) ||
@@ -429,7 +431,7 @@ export class WeatherProviderMeteoFrance {
     return best;
   }
 
-  private async fetchJson(url: string): Promise<unknown> {
+  private async fetchJson(url: string): Promise<JsonValue> {
     let response: Response;
     try {
       response = await fetch(url);
@@ -440,7 +442,7 @@ export class WeatherProviderMeteoFrance {
       });
     }
 
-    let payload: unknown = null;
+    let payload: JsonValue = null;
     try {
       payload = await response.json();
     } catch {
@@ -463,7 +465,7 @@ export class WeatherProviderMeteoFrance {
     return payload;
   }
 
-  private extractProviderError(payload: unknown): string {
+  private extractProviderError(payload: JsonValue | undefined): string {
     const msg =
       this.pickString(payload, ['message', 'error', 'detail', 'description']) ||
       this.pickString(payload, ['errors.0.message']) ||
@@ -495,7 +497,7 @@ export class WeatherProviderMeteoFrance {
     }
   }
 
-  private codeFromValue(value: unknown, conditionText: string): number {
+  private codeFromValue(value: JsonValue | undefined, conditionText: string): number {
     const raw = String(value || '').toLowerCase();
     const condition = (conditionText || '').toLowerCase();
 
@@ -534,7 +536,7 @@ export class WeatherProviderMeteoFrance {
     return withHour ? iso.slice(0, 16).replace('T', ' ') : iso.slice(0, 10);
   }
 
-  private pickDate(record: unknown, paths: string[]): string {
+  private pickDate(record: JsonValue | undefined, paths: string[]): string {
     const raw = this.pickString(record, paths);
     if (!raw) return '';
     if (raw.length >= 10) return raw.slice(0, 10);
@@ -573,7 +575,7 @@ export class WeatherProviderMeteoFrance {
     return Number(values.filter((value) => Number.isFinite(value)).reduce((sum, value) => sum + value, 0).toFixed(1));
   }
 
-  private pickUnknown(source: unknown, paths: string[]): unknown {
+  private pickUnknown(source: JsonValue | undefined, paths: string[]): JsonValue | undefined {
     for (const path of paths) {
       const value = this.readPath(source, path);
       if (value !== undefined && value !== null) {
@@ -583,20 +585,20 @@ export class WeatherProviderMeteoFrance {
     return undefined;
   }
 
-  private pickRecord(source: unknown, paths: string[]): JsonRecord | undefined {
+  private pickRecord(source: JsonValue | undefined, paths: string[]): JsonRecord | undefined {
     const found = this.pickUnknown(source, paths);
     if (!found || typeof found !== 'object' || Array.isArray(found)) return undefined;
     return found as JsonRecord;
   }
 
-  private pickString(source: unknown, paths: string[]): string {
+  private pickString(source: JsonValue | undefined, paths: string[]): string {
     const value = this.pickUnknown(source, paths);
     if (typeof value === 'string') return value;
     if (typeof value === 'number' || typeof value === 'boolean') return String(value);
     return '';
   }
 
-  private pickNumber(source: unknown, paths: string[]): number | undefined {
+  private pickNumber(source: JsonValue | undefined, paths: string[]): number | undefined {
     const value = this.pickUnknown(source, paths);
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value === 'string') {
@@ -606,19 +608,19 @@ export class WeatherProviderMeteoFrance {
     return undefined;
   }
 
-  private toArray(value: unknown): unknown[] {
+  private toArray(value: JsonValue | undefined): JsonValue[] {
     if (Array.isArray(value)) return value;
     return [];
   }
 
-  private asRecord(value: unknown): JsonRecord {
+  private asRecord(value: JsonValue | undefined): JsonRecord {
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : {};
   }
 
-  private readPath(source: unknown, path: string): unknown {
+  private readPath(source: JsonValue | undefined, path: string): JsonValue | undefined {
     if (!source || typeof source !== 'object') return undefined;
     const parts = path.split('.');
-    let current: unknown = source;
+    let current: JsonValue | undefined = source;
     for (const part of parts) {
       if (!current || typeof current !== 'object') return undefined;
       const record = current as JsonRecord;

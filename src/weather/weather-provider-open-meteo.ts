@@ -292,7 +292,7 @@ export class WeatherProviderOpenMeteo {
     return selected;
   }
 
-  private toNumber(value: unknown, fallback = 0): number {
+  private toNumber(value: JsonValue, fallback = 0): number {
     const parsed = Number(value);
     if (!Number.isFinite(parsed)) return fallback;
     return Number(parsed.toFixed(1));

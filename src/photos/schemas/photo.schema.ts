@@ -33,7 +33,7 @@ export class Photo {
   takenAt?: Date;
 
   @Prop({ type: Object })
-  exif?: Record<string, unknown>;
+  exif?: Record<string, JsonValue>;
 
   @Prop()
   width?: number;

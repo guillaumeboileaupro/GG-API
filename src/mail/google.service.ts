@@ -41,6 +41,15 @@ type OauthFlowState = {
   codeVerifier: string;
   issuedAt: number;
 };
+type GoogleAuthOptions = {
+  access_type: 'offline';
+  prompt: 'consent';
+  scope: string[];
+  include_granted_scopes: true;
+  state: string;
+  code_challenge?: string;
+  code_challenge_method?: 'S256';
+};
 
 @Injectable()
 export class GoogleMailAuthService {
@@ -55,7 +64,7 @@ export class GoogleMailAuthService {
   async createAuthUrl(ownerId: string): Promise<string> {
     const client = this.createClient();
     const state = this.createState(ownerId);
-    const authOptions: any = {
+    const authOptions: GoogleAuthOptions = {
       access_type: 'offline',
       prompt: 'consent',
       scope: appConfig.googleScopes,
@@ -79,7 +88,7 @@ export class GoogleMailAuthService {
     const tokenPayload = appConfig.oauthPkceRequired
       ? { code, codeVerifier: flow.codeVerifier, redirect_uri: appConfig.googleRedirectUri }
       : code;
-    const { tokens } = await client.getToken(tokenPayload as any);
+    const { tokens } = await client.getToken(tokenPayload);
     if (!tokens.access_token || !tokens.expiry_date) {
       this.logger.warn(`Google callback failed: missing access token owner=${flow.ownerId}`);
       throw new BadRequestException('Missing access token');

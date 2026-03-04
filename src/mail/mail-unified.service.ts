@@ -7,6 +7,22 @@ import { GmailService } from './gmail.service';
 import { MailAccountsService } from './mail-accounts.service';
 import { ImapService } from './imap.service';
 import { MailUpload, MailUploadDocument } from './schemas/mail-upload.schema';
+import { MailSendDto } from './dto/mail-send.dto';
+import { MailReplyDto } from './dto/mail-reply.dto';
+import { MailForwardDto } from './dto/mail-forward.dto';
+import { MailModifyDto } from './dto/mail-modify.dto';
+import { MailDraftDto } from './dto/mail-draft.dto';
+
+type MailTransportPayload = {
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  bodyText?: string;
+  bodyHtml?: string;
+  attachmentIds?: string[];
+};
+type MailAccount = Awaited<ReturnType<MailAccountsService['getAccount']>>;
 
 @Injectable()
 export class MailUnifiedService {
@@ -49,46 +65,50 @@ export class MailUnifiedService {
     return this.imap.getThread(ownerId, account, threadId);
   }
 
-  async send(ownerId: string, accountId: string | undefined, payload: Record<string, unknown>) {
+  async send(ownerId: string, accountId: string | undefined, payload: MailSendDto) {
     const account = await this.accounts.getAccount(ownerId, accountId);
     if (account.provider === 'gmail') {
-      return this.gmail.send(ownerId, payload as any, account.googleSub);
+      return this.gmail.send(ownerId, payload, account.googleSub);
     }
-    const attachments = await this.loadUploads(ownerId, (payload as any).attachmentIds, true);
+    return this.sendViaSmtp(ownerId, account, payload);
+  }
+
+  private async sendViaSmtp(ownerId: string, account: MailAccount, payload: MailTransportPayload) {
+    const attachments = await this.loadUploads(ownerId, payload.attachmentIds, true);
     const transport = createTransport(await this.imap.getSmtpConfig(ownerId, account));
     await transport.sendMail({
       from: account.email,
-      to: (payload as any).to,
-      cc: (payload as any).cc,
-      bcc: (payload as any).bcc,
-      subject: (payload as any).subject,
-      text: (payload as any).bodyText,
-      html: (payload as any).bodyHtml,
+      to: payload.to,
+      cc: payload.cc,
+      bcc: payload.bcc,
+      subject: payload.subject,
+      text: payload.bodyText,
+      html: payload.bodyHtml,
       attachments
     });
     return { ok: true };
   }
 
-  async reply(ownerId: string, accountId: string | undefined, payload: Record<string, unknown>) {
+  async reply(ownerId: string, accountId: string | undefined, payload: MailReplyDto) {
     const account = await this.accounts.getAccount(ownerId, accountId);
     if (account.provider === 'gmail') {
-      return this.gmail.reply(ownerId, payload as any, account.googleSub);
+      return this.gmail.reply(ownerId, payload, account.googleSub);
     }
-    return this.send(ownerId, accountId, payload);
+    return this.sendViaSmtp(ownerId, account, payload);
   }
 
-  async forward(ownerId: string, accountId: string | undefined, payload: Record<string, unknown>) {
+  async forward(ownerId: string, accountId: string | undefined, payload: MailForwardDto) {
     const account = await this.accounts.getAccount(ownerId, accountId);
     if (account.provider === 'gmail') {
-      return this.gmail.forward(ownerId, payload as any, account.googleSub);
+      return this.gmail.forward(ownerId, payload, account.googleSub);
     }
-    return this.send(ownerId, accountId, payload);
+    return this.sendViaSmtp(ownerId, account, payload);
   }
 
-  async modify(ownerId: string, accountId: string | undefined, payload: { action: string; messageIds: string[]; labelIds?: string[] }) {
+  async modify(ownerId: string, accountId: string | undefined, payload: MailModifyDto) {
     const account = await this.accounts.getAccount(ownerId, accountId);
     if (account.provider === 'gmail') {
-      return this.gmail.modify(ownerId, payload as any, account.googleSub);
+      return this.gmail.modify(ownerId, payload, account.googleSub);
     }
     return this.imap.modifyMessage(ownerId, account, payload);
   }
@@ -109,20 +129,20 @@ export class MailUnifiedService {
     return this.gmail.getDraft(ownerId, id, account.googleSub);
   }
 
-  async createDraft(ownerId: string, accountId: string | undefined, payload: Record<string, unknown>) {
+  async createDraft(ownerId: string, accountId: string | undefined, payload: MailDraftDto) {
     const account = await this.accounts.getAccount(ownerId, accountId);
     if (account.provider !== 'gmail') {
       throw new NotFoundException('Draft not supported');
     }
-    return this.gmail.createDraft(ownerId, payload as any, account.googleSub);
+    return this.gmail.createDraft(ownerId, payload, account.googleSub);
   }
 
-  async updateDraft(ownerId: string, accountId: string | undefined, id: string, payload: Record<string, unknown>) {
+  async updateDraft(ownerId: string, accountId: string | undefined, id: string, payload: MailDraftDto) {
     const account = await this.accounts.getAccount(ownerId, accountId);
     if (account.provider !== 'gmail') {
       throw new NotFoundException('Draft not supported');
     }
-    return this.gmail.updateDraft(ownerId, id, payload as any, account.googleSub);
+    return this.gmail.updateDraft(ownerId, id, payload, account.googleSub);
   }
 
   async sendDraft(ownerId: string, accountId: string | undefined, id: string) {

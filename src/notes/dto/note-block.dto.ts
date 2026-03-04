@@ -24,7 +24,7 @@ export class CreateNoteBlockDto {
 
   @IsOptional()
   @IsObject()
-  props?: Record<string, unknown>;
+  props?: Record<string, JsonValue>;
 
   @IsOptional()
   @Type(() => Number)
@@ -59,7 +59,7 @@ export class UpdateNoteBlockDto {
 
   @IsOptional()
   @IsObject()
-  props?: Record<string, unknown>;
+  props?: Record<string, JsonValue>;
 
   @IsOptional()
   @Type(() => Number)

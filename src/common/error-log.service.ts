@@ -183,7 +183,7 @@ export class ErrorLogService {
 
   private parseLogLine(line: string): CentralErrorLogEntry | null {
     try {
-      const data = JSON.parse(line) as Record<string, unknown>;
+      const data = JSON.parse(line) as Record<string, JsonValue>;
       const source = data.source === 'http' || data.source === 'process' ? data.source : null;
       if (!source) {
         return null;
@@ -216,7 +216,7 @@ export class ErrorLogService {
     }
   }
 
-  private normalizeString(value: unknown, maxLength: number): string {
+  private normalizeString(value: JsonValue, maxLength: number): string {
     if (typeof value !== 'string') {
       return '';
     }
@@ -229,7 +229,7 @@ export class ErrorLogService {
 
   private withOptional<K extends keyof CentralErrorLogEntry>(
     key: K,
-    rawValue: unknown,
+    rawValue: JsonValue,
     maxLength: number
   ): Partial<CentralErrorLogEntry> {
     const value = this.normalizeString(rawValue, maxLength);
@@ -241,7 +241,7 @@ export class ErrorLogService {
 
   private withOptionalNumber<K extends keyof CentralErrorLogEntry>(
     key: K,
-    rawValue: unknown
+    rawValue: JsonValue
   ): Partial<CentralErrorLogEntry> {
     if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
       return {};

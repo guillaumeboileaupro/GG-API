@@ -28,7 +28,7 @@ export class CvController {
 
   // Legacy compatibility route
   @Get()
-  async listLegacy(@CurrentUser() user: { userId: string }): Promise<any[]> {
+  async listLegacy(@CurrentUser() user: { userId: string }) {
     return this.cvService.listLegacy(user.userId);
   }
 
@@ -37,12 +37,12 @@ export class CvController {
   async createLegacy(
     @CurrentUser() user: { userId: string },
     @Body() body: UpdateCvProfileDto
-  ): Promise<any> {
+  ) {
     return this.cvService.patchMe(user.userId, body);
   }
 
   @Get('me')
-  async getMe(@CurrentUser() user: { userId: string }): Promise<any> {
+  async getMe(@CurrentUser() user: { userId: string }) {
     return this.cvService.getMe(user.userId);
   }
 
@@ -50,7 +50,7 @@ export class CvController {
   async patchMe(
     @CurrentUser() user: { userId: string },
     @Body() body: UpdateCvProfileDto
-  ): Promise<any> {
+  ) {
     return this.cvService.patchMe(user.userId, body);
   }
 
@@ -59,7 +59,7 @@ export class CvController {
   async patchLegacy(
     @CurrentUser() user: { userId: string },
     @Body() body: UpdateCvProfileDto
-  ): Promise<any> {
+  ) {
     return this.cvService.patchMe(user.userId, body);
   }
 
@@ -67,7 +67,7 @@ export class CvController {
   async importOrcid(
     @CurrentUser() user: { userId: string },
     @Body() body: ImportOrcidDto
-  ): Promise<any> {
+  ) {
     return this.cvService.importOrcid(user.userId, body);
   }
 
@@ -75,7 +75,7 @@ export class CvController {
   async importLinkedin(
     @CurrentUser() user: { userId: string },
     @Body() body: ImportLinkedinDto
-  ): Promise<any> {
+  ) {
     return this.cvService.importLinkedin(user.userId, body);
   }
 
@@ -83,24 +83,24 @@ export class CvController {
   async importResearchGate(
     @CurrentUser() user: { userId: string },
     @Body() body: ImportResearchGateDto
-  ): Promise<any> {
+  ) {
     return this.cvService.importResearchGate(user.userId, body);
   }
 
   @Post('refresh')
-  async refresh(@CurrentUser() user: { userId: string }): Promise<any> {
+  async refresh(@CurrentUser() user: { userId: string }) {
     return this.cvService.refresh(user.userId);
   }
 
   @Get('helper/profile')
   @UseGuards(AdminOnlyGuard)
-  async getHelperProfile(@CurrentUser() user: { userId: string }): Promise<any> {
+  async getHelperProfile(@CurrentUser() user: { userId: string }) {
     return this.cvService.getHelperProfile(user.userId);
   }
 
   @Post('helper/profile/validate')
   @UseGuards(AdminOnlyGuard)
-  async validateHelperProfile(@Body() body: { profile?: unknown } | undefined): Promise<any> {
+  async validateHelperProfile(@Body() body: { profile?: object } | undefined) {
     return this.cvService.validateHelperProfile(body?.profile ?? body);
   }
 
@@ -108,8 +108,8 @@ export class CvController {
   @UseGuards(AdminOnlyGuard)
   async saveHelperProfile(
     @CurrentUser() user: { userId: string },
-    @Body() body: { profile?: unknown } | undefined
-  ): Promise<any> {
+    @Body() body: { profile?: object } | undefined
+  ) {
     return this.cvService.saveHelperProfile(user.userId, body?.profile ?? body);
   }
 
@@ -120,7 +120,7 @@ export class CvController {
       limits: { fileSize: 5 * 1024 * 1024 }
     })
   )
-  async parseLinkedinZip(@UploadedFile() file: Express.Multer.File): Promise<any> {
+  async parseLinkedinZip(@UploadedFile() file: Express.Multer.File) {
     return this.cvService.parseLinkedinZip(file);
   }
 }

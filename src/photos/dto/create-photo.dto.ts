@@ -11,7 +11,7 @@ export class CreatePhotoDto implements CreatePhotoRequestDto {
 
   @IsOptional()
   @IsObject()
-  exif?: Record<string, unknown>;
+  exif?: Record<string, JsonValue>;
 
   @IsOptional()
   @IsNumber()

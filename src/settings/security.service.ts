@@ -57,7 +57,7 @@ export class SecurityService {
   }
 
   async revokeAllSessions(userId: string, keepCurrent = true, currentUserAgent?: string, currentIp?: string) {
-    const query: Record<string, unknown> = { userId: new Types.ObjectId(userId), revokedAt: { $exists: false } };
+    const query: Record<string, JsonValue> = { userId: new Types.ObjectId(userId), revokedAt: { $exists: false } };
     const sessions = await this.sessionModel.find(query).exec();
     const toRevoke = sessions.filter((session) => {
       if (!keepCurrent) return true;

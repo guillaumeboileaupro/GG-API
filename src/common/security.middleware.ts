@@ -23,7 +23,7 @@ type SecurityEventInput = {
   path?: string;
   method?: string;
   userAgent?: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, JsonValue>;
 };
 
 type SecurityEventRecorder = (event: SecurityEventInput) => void;
@@ -322,7 +322,7 @@ const applyRateLimitHeaders = (res: Response, bucket: RateBucket, rate: RateLimi
 };
 
 const parseCookies = (req: Request): Record<string, string> => {
-  const parsed = (req as Request & { cookies?: Record<string, unknown> }).cookies;
+  const parsed = (req as Request & { cookies?: Record<string, JsonValue> }).cookies;
   if (parsed && typeof parsed === 'object') {
     const result: Record<string, string> = {};
     for (const [name, value] of Object.entries(parsed)) {
@@ -485,7 +485,7 @@ const getRedisLimiter = async (bucket: RateBucket): Promise<RateLimiterRedis | n
   }
 };
 
-const toRateLimiterRes = (value: unknown): RateLimiterRes | null => {
+const toRateLimiterRes = (value: JsonValue): RateLimiterRes | null => {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Partial<RateLimiterRes>;
   if (typeof candidate.msBeforeNext === 'number') {
@@ -497,7 +497,7 @@ const toRateLimiterRes = (value: unknown): RateLimiterRes | null => {
 const getRequestId = (req: Request): string =>
   (req as Request & { requestId?: string }).requestId || 'n/a';
 
-const getErrorMessage = (error: unknown): string => {
+const getErrorMessage = (error: JsonValue): string => {
   if (error instanceof Error) return error.message;
   return String(error);
 };
@@ -508,7 +508,7 @@ const recordSecurityEvent = (event: SecurityEventInput): void => {
   }
   try {
     securityEventRecorder(event);
-  } catch (error: unknown) {
+  } catch (error) {
     logger.warn(`Unable to record security event: ${getErrorMessage(error)}`);
   }
 };

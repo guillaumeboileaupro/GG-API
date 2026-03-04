@@ -41,7 +41,7 @@ export class SecurityEvent {
   userAgent!: string;
 
   @Prop({ type: Object, default: {} })
-  metadata!: Record<string, unknown>;
+  metadata!: Record<string, JsonValue>;
 }
 
 export const SecurityEventSchema = SchemaFactory.createForClass(SecurityEvent);

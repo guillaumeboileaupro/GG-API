@@ -12,7 +12,7 @@ export class NotePageRevision {
   pageId!: Types.ObjectId;
 
   @Prop({ type: Object, required: true })
-  snapshot!: Record<string, unknown>;
+  snapshot!: Record<string, JsonValue>;
 
   createdAt?: Date;
 }

@@ -121,7 +121,7 @@ export class CvProfile {
   fieldSources!: CvFieldSources;
 
   @Prop({ type: Object, default: null })
-  helperProfile?: Record<string, unknown> | null;
+  helperProfile?: Record<string, JsonValue> | null;
 
   createdAt?: Date;
   updatedAt?: Date;

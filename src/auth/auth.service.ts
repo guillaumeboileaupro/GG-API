@@ -74,7 +74,7 @@ export class AuthService implements OnModuleInit {
         });
         this.logger.log(`Bootstrap admin created for ${this.safeEmail(adminEmail)}`);
       }
-    } catch (err: unknown) {
+    } catch (err) {
       this.logger.error('Failed to bootstrap admin account', err instanceof Error ? err.stack : String(err));
     }
   }
@@ -111,10 +111,10 @@ export class AuthService implements OnModuleInit {
     const { email, password } = body;
     const user = await this.usersService.findByEmail(email);
     if (!user) {
-      this.logger.warn(`Login failed: unknown email (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
+      this.logger.warn(`Login failed: JsonValue email (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
       await this.recordAuthFailure(
         'auth_login_failed',
-        `Login failed: unknown email (${this.safeEmail(email)})`,
+        `Login failed: JsonValue email (${this.safeEmail(email)})`,
         meta,
         this.safeEmail(email)
       );
@@ -423,7 +423,7 @@ export class AuthService implements OnModuleInit {
     userId?: string;
     emailMasked?: string;
     userAgent?: string;
-    metadata?: Record<string, unknown>;
+    metadata?: Record<string, JsonValue>;
   }): Promise<void> {
     if (!this.securityEvents) {
       return;
