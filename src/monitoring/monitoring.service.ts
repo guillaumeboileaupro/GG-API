@@ -91,6 +91,39 @@ type MonitoringHealthResponse = {
   uptimeSec: number;
 };
 
+type MonitoringProcessItem = {
+  pid: number;
+  user: string;
+  cpuPercent: number;
+  memPercent: number;
+  rssMb: number;
+  vszMb: number;
+  elapsedSec: number | null;
+  command: string;
+};
+
+type MonitoringProcessesResponse = {
+  generatedAt: string;
+  total: number;
+  items: MonitoringProcessItem[];
+};
+
+type MonitoringFilesystemItem = {
+  device: string;
+  mount: string;
+  fsType: string;
+  totalGb: number;
+  usedGb: number;
+  freeGb: number;
+  usedPercent: number;
+};
+
+type MonitoringFilesystemsResponse = {
+  generatedAt: string;
+  items: MonitoringFilesystemItem[];
+  specialMounts: string[];
+};
+
 type MonitoringSummary = {
   generatedAt: string;
   hostname: string;
@@ -377,6 +410,91 @@ export class MonitoringService {
       hostname: os.hostname(),
       uptimeSec: Math.floor(os.uptime())
     };
+  }
+
+  async getProcesses(limit = 80): Promise<MonitoringProcessesResponse> {
+    const generatedAt = new Date().toISOString();
+    try {
+      const { stdout } = await execFileAsync('ps', [
+        '-eo',
+        'pid=,user=,pcpu=,pmem=,rss=,vsz=,etimes=,comm=',
+        '--sort=-pcpu'
+      ]);
+
+      const items = stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => this.parseProcessLine(line))
+        .filter((item): item is MonitoringProcessItem => item !== null)
+        .slice(0, Math.max(1, limit));
+
+      return {
+        generatedAt,
+        total: items.length,
+        items
+      };
+    } catch {
+      return {
+        generatedAt,
+        total: 0,
+        items: []
+      };
+    }
+  }
+
+  async getFilesystems(): Promise<MonitoringFilesystemsResponse> {
+    const generatedAt = new Date().toISOString();
+    const required = this.requiredMounts();
+    try {
+      const { stdout } = await execFileAsync('df', ['-kPT']);
+      const lines = stdout.trim().split('\n').slice(1);
+      const items: MonitoringFilesystemItem[] = [];
+
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 7) continue;
+
+        const device = parts[0] || '';
+        const fsType = parts[1] || '';
+        const sizeKb = parseInt(parts[2], 10) || 0;
+        const usedKb = parseInt(parts[3], 10) || 0;
+        const freeKb = parseInt(parts[4], 10) || 0;
+        const usedPercentRaw = parseInt((parts[5] || '').replace('%', ''), 10);
+        const mount = parts.slice(6).join(' ');
+
+        if (!mount || this.isVirtualFilesystem(fsType, mount)) continue;
+
+        const totalGb = this.kbToGb(sizeKb);
+        const usedGb = this.kbToGb(usedKb);
+        const freeGb = this.kbToGb(freeKb);
+        const fallbackPercent = totalGb ? Math.round((usedGb / totalGb) * 100) : 0;
+        const usedPercent = Number.isFinite(usedPercentRaw) ? usedPercentRaw : fallbackPercent;
+
+        items.push({
+          device,
+          mount,
+          fsType,
+          totalGb,
+          usedGb,
+          freeGb,
+          usedPercent
+        });
+      }
+
+      items.sort((a, b) => a.mount.localeCompare(b.mount));
+      return {
+        generatedAt,
+        items,
+        specialMounts: required.filter((mount) => items.some((item) => item.mount === mount))
+      };
+    } catch {
+      return {
+        generatedAt,
+        items: [],
+        specialMounts: []
+      };
+    }
   }
 
   async updatePort(id: string, patch: UpdateMonitoringPortDto) {
@@ -850,6 +968,63 @@ export class MonitoringService {
     if (typeof value === 'number') return value;
     if (typeof value === 'string') return parseFloat(value);
     return 0;
+  }
+
+  private parseProcessLine(line: string): MonitoringProcessItem | null {
+    const parts = line.trim().split(/\s+/, 8);
+    if (parts.length < 8) return null;
+
+    const pid = parseInt(parts[0], 10);
+    const user = parts[1] || '';
+    const cpuPercent = parseFloat(parts[2]);
+    const memPercent = parseFloat(parts[3]);
+    const rssKb = parseInt(parts[4], 10);
+    const vszKb = parseInt(parts[5], 10);
+    const elapsedSec = parseInt(parts[6], 10);
+    const command = parts[7] || '';
+
+    if (!Number.isFinite(pid)) return null;
+
+    return {
+      pid,
+      user,
+      cpuPercent: Number.isFinite(cpuPercent) ? Number(cpuPercent.toFixed(1)) : 0,
+      memPercent: Number.isFinite(memPercent) ? Number(memPercent.toFixed(1)) : 0,
+      rssMb: Number.isFinite(rssKb) ? Number((rssKb / 1024).toFixed(1)) : 0,
+      vszMb: Number.isFinite(vszKb) ? Number((vszKb / 1024).toFixed(1)) : 0,
+      elapsedSec: Number.isFinite(elapsedSec) ? elapsedSec : null,
+      command
+    };
+  }
+
+  private isVirtualFilesystem(fsType: string, mount: string): boolean {
+    const type = (fsType || '').toLowerCase();
+    const virtualTypes = new Set([
+      'tmpfs',
+      'devtmpfs',
+      'overlay',
+      'squashfs',
+      'proc',
+      'sysfs',
+      'cgroup',
+      'cgroup2',
+      'securityfs',
+      'pstore',
+      'debugfs',
+      'tracefs',
+      'hugetlbfs',
+      'mqueue',
+      'fusectl',
+      'configfs',
+      'autofs',
+      'devpts',
+      'nsfs',
+      'ramfs',
+      'binfmt_misc'
+    ]);
+    if (virtualTypes.has(type)) return true;
+    if (mount.startsWith('/snap')) return true;
+    return false;
   }
 
   private async getDfMap(): Promise<Record<string, DfUsage>> {

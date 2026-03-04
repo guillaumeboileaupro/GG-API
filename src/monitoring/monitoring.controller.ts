@@ -31,6 +31,16 @@ export class MonitoringController {
     return this.monitoring.getHealth();
   }
 
+  @Get('processes')
+  async processes() {
+    return this.monitoring.getProcesses();
+  }
+
+  @Get('filesystems')
+  async filesystems() {
+    return this.monitoring.getFilesystems();
+  }
+
   @Patch('ports/:id')
   async updatePort(@Param('id') id: string, @Body() dto: UpdateMonitoringPortDto) {
     return this.monitoring.updatePort(id, dto);
