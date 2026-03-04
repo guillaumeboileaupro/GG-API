@@ -107,6 +107,18 @@ export class WeatherProviderOpenMeteo {
     lon: number;
     timezone: string;
   }> {
+    const coords = this.tryParseCoordinates(query);
+    if (coords) {
+      return {
+        name: 'Current location',
+        region: '',
+        country: '',
+        lat: coords.lat,
+        lon: coords.lon,
+        timezone: 'UTC'
+      };
+    }
+
     const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
       query
     )}&count=1&language=fr&format=json`;
@@ -136,6 +148,16 @@ export class WeatherProviderOpenMeteo {
       lon: this.toNumber(item.longitude),
       timezone: item.timezone || 'UTC'
     };
+  }
+
+  private tryParseCoordinates(query: string): { lat: number; lon: number } | null {
+    const match = query.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+    if (!match) return null;
+    const lat = Number(match[1]);
+    const lon = Number(match[2]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    return { lat, lon };
   }
 
   private async fetchForecastRaw(lat: number, lon: number): Promise<OpenMeteoForecastResponse> {
