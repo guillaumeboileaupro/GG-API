@@ -203,7 +203,11 @@ export class AdminController {
 
     const content = JSON.stringify(payload, null, 2);
     const compressed = gzipSync(Buffer.from(content, 'utf8'));
-    const filename = this.buildMakeLogsExportFilename(fromTs, toTs);
+    const filename = this.buildMakeLogsExportFilename(fromTs, toTs, {
+      status: parsedStatus,
+      target: (target || '').trim() || undefined,
+      q: (q || '').trim() || undefined
+    });
     const safeFilename = sanitizeContentDispositionFilename(filename);
     res.setHeader('Content-Type', 'application/gzip');
     res.setHeader(
@@ -279,7 +283,11 @@ export class AdminController {
 
     const content = JSON.stringify(payload, null, 2);
     const compressed = gzipSync(Buffer.from(content, 'utf8'));
-    const filename = this.buildErrorLogsExportFilename(fromTs, toTs);
+    const filename = this.buildErrorLogsExportFilename(fromTs, toTs, {
+      source: parsedSource,
+      statusCode: Number.isFinite(parsedStatusCode) ? parsedStatusCode : undefined,
+      q: (q || '').trim() || undefined
+    });
     const safeFilename = sanitizeContentDispositionFilename(filename);
     res.setHeader('Content-Type', 'application/gzip');
     res.setHeader(
@@ -396,22 +404,84 @@ export class AdminController {
     throw new BadRequestException(`Invalid '${name}' date value`);
   }
 
-  private buildMakeLogsExportFilename(fromTs?: number, toTs?: number): string {
-    if (!Number.isFinite(fromTs) && !Number.isFinite(toTs)) {
-      return 'make-logs-all.json.gz';
+  private buildMakeLogsExportFilename(
+    fromTs?: number,
+    toTs?: number,
+    filters?: {
+      status?: AdminMakeLogStatus;
+      target?: string;
+      q?: string;
     }
-    const fromPart = Number.isFinite(fromTs) ? this.toFilenameDateToken(Number(fromTs)) : 'min';
-    const toPart = Number.isFinite(toTs) ? this.toFilenameDateToken(Number(toTs)) : 'max';
-    return `make-logs-${fromPart}-to-${toPart}.json.gz`;
+  ): string {
+    const parts: string[] = ['make-logs'];
+    if (!Number.isFinite(fromTs) && !Number.isFinite(toTs)) {
+      parts.push('all');
+    } else {
+      const fromPart = Number.isFinite(fromTs) ? this.toFilenameDateToken(Number(fromTs)) : 'min';
+      const toPart = Number.isFinite(toTs) ? this.toFilenameDateToken(Number(toTs)) : 'max';
+      parts.push(`${fromPart}-to-${toPart}`);
+    }
+
+    if (filters?.status) {
+      parts.push(`status-${filters.status}`);
+    }
+    const targetToken = this.toFilenameFilterToken(filters?.target, 24);
+    if (targetToken) {
+      parts.push(`target-${targetToken}`);
+    }
+    const queryToken = this.toFilenameFilterToken(filters?.q, 24);
+    if (queryToken) {
+      parts.push(`q-${queryToken}`);
+    }
+    return `${parts.join('-')}.json.gz`;
   }
 
-  private buildErrorLogsExportFilename(fromTs?: number, toTs?: number): string {
-    if (!Number.isFinite(fromTs) && !Number.isFinite(toTs)) {
-      return 'error-logs-all.json.gz';
+  private buildErrorLogsExportFilename(
+    fromTs?: number,
+    toTs?: number,
+    filters?: {
+      source?: CentralErrorLogSource;
+      statusCode?: number;
+      q?: string;
     }
-    const fromPart = Number.isFinite(fromTs) ? this.toFilenameDateToken(Number(fromTs)) : 'min';
-    const toPart = Number.isFinite(toTs) ? this.toFilenameDateToken(Number(toTs)) : 'max';
-    return `error-logs-${fromPart}-to-${toPart}.json.gz`;
+  ): string {
+    const parts: string[] = ['error-logs'];
+    if (!Number.isFinite(fromTs) && !Number.isFinite(toTs)) {
+      parts.push('all');
+    } else {
+      const fromPart = Number.isFinite(fromTs) ? this.toFilenameDateToken(Number(fromTs)) : 'min';
+      const toPart = Number.isFinite(toTs) ? this.toFilenameDateToken(Number(toTs)) : 'max';
+      parts.push(`${fromPart}-to-${toPart}`);
+    }
+
+    if (filters?.source) {
+      parts.push(`source-${filters.source}`);
+    }
+    if (Number.isFinite(filters?.statusCode)) {
+      parts.push(`status-${filters?.statusCode}`);
+    }
+    const queryToken = this.toFilenameFilterToken(filters?.q, 24);
+    if (queryToken) {
+      parts.push(`q-${queryToken}`);
+    }
+    return `${parts.join('-')}.json.gz`;
+  }
+
+  private toFilenameFilterToken(value: string | undefined, maxLength: number): string {
+    const trimmed = (value || '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    const normalized = trimmed
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!normalized) {
+      return '';
+    }
+    return normalized.slice(0, maxLength).replace(/-+$/g, '');
   }
 
   private toFilenameDateToken(ts: number): string {
