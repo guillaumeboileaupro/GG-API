@@ -41,15 +41,6 @@ type OauthFlowState = {
   codeVerifier: string;
   issuedAt: number;
 };
-type GoogleAuthOptions = {
-  access_type: 'offline';
-  prompt: 'consent';
-  scope: string[];
-  include_granted_scopes: true;
-  state: string;
-  code_challenge?: string;
-  code_challenge_method?: 'S256';
-};
 
 @Injectable()
 export class GoogleMailAuthService {
@@ -64,7 +55,8 @@ export class GoogleMailAuthService {
   async createAuthUrl(ownerId: string): Promise<string> {
     const client = this.createClient();
     const state = this.createState(ownerId);
-    const authOptions: GoogleAuthOptions = {
+    type GenerateAuthUrlOptions = NonNullable<Parameters<typeof client.generateAuthUrl>[0]>;
+    const authOptions: GenerateAuthUrlOptions = {
       access_type: 'offline',
       prompt: 'consent',
       scope: appConfig.googleScopes,
@@ -75,7 +67,7 @@ export class GoogleMailAuthService {
       const verifier = this.createPkceVerifier();
       await this.stateStore.setJson(this.stateKey(state), { ownerId, codeVerifier: verifier, issuedAt: Date.now() }, appConfig.oauthStateTtlMs);
       authOptions.code_challenge = this.createPkceChallenge(verifier);
-      authOptions.code_challenge_method = 'S256';
+      authOptions.code_challenge_method = 'S256' as GenerateAuthUrlOptions['code_challenge_method'];
     } else {
       await this.stateStore.setJson(this.stateKey(state), { ownerId, codeVerifier: '', issuedAt: Date.now() }, appConfig.oauthStateTtlMs);
     }
@@ -85,10 +77,10 @@ export class GoogleMailAuthService {
   async handleCallback(code: string, state: string) {
     const flow = await this.consumeState(state);
     const client = this.createClient();
-    const tokenPayload = appConfig.oauthPkceRequired
-      ? { code, codeVerifier: flow.codeVerifier, redirect_uri: appConfig.googleRedirectUri }
-      : code;
-    const { tokens } = await client.getToken(tokenPayload);
+    const tokenResponse = appConfig.oauthPkceRequired
+      ? await client.getToken({ code, codeVerifier: flow.codeVerifier, redirect_uri: appConfig.googleRedirectUri })
+      : await client.getToken(code);
+    const { tokens } = tokenResponse;
     if (!tokens.access_token || !tokens.expiry_date) {
       this.logger.warn(`Google callback failed: missing access token owner=${flow.ownerId}`);
       throw new BadRequestException('Missing access token');

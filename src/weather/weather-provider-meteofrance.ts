@@ -85,7 +85,9 @@ type MeteoFrancePlace = {
 
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonRecord | JsonValue[];
-type JsonRecord = Record<string, JsonValue>;
+interface JsonRecord {
+  [key: string]: JsonValue;
+}
 
 @Injectable()
 export class WeatherProviderMeteoFrance {

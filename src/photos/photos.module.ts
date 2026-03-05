@@ -18,6 +18,8 @@ import { RawPreset, RawPresetSchema } from './schemas/raw-preset.schema';
 import { RawDevelopService } from './raw-develop.service';
 import { PhotoAiService } from './photo-ai.service';
 
+type ThumbnailQueueFallback = Pick<Queue, 'add'>;
+
 @Module({
   imports: [
     MongooseModule.forFeature([
@@ -43,11 +45,12 @@ import { PhotoAiService } from './photo-ai.service';
             }
           });
         } catch {
-          return ({
+          const fallback: ThumbnailQueueFallback = {
             add: async () => {
               throw new Error('Redis unavailable');
             }
-          } as Queue;
+          };
+          return fallback as Queue;
         }
       }
     },

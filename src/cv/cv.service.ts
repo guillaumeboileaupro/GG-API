@@ -1782,8 +1782,8 @@ export class CvService {
       const payload = (await response.json()) as CrossrefPayload;
       const message = payload?.message;
       const metadata = {
-        title: this.trimOrEmpty(Array.isArray(message?.title) ? message.title[0] || '' : ''),
-        journal: this.trimOrEmpty(Array.isArray(message?.['container-title']) ? message['container-title'][0] || '' : ''),
+        title: this.trimOrEmpty(this.firstString(message?.title)),
+        journal: this.trimOrEmpty(this.firstString(message?.['container-title'])),
         year: this.parseCrossrefYear(message),
         url: this.trimOrEmpty(message?.URL || ''),
         type: this.trimOrEmpty(message?.type || '')
@@ -2505,11 +2505,15 @@ export class CvService {
           ? [node['hasOccupation']]
           : [];
       for (const item of occupations) {
-        const title = this.trimOrEmpty(this.firstString(item?.['name']) || this.firstString(item?.['jobTitle']) || '');
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          continue;
+        }
+        const occupation = item as CvJsonRecord;
+        const title = this.trimOrEmpty(this.firstString(occupation['name']) || this.firstString(occupation['jobTitle']) || '');
         const organization =
-          this.extractEntityName(item?.['worksFor']) ||
-          this.extractEntityName(item?.['organization']) ||
-          this.extractEntityName(item?.['occupationLocation']);
+          this.extractEntityName(occupation['worksFor']) ||
+          this.extractEntityName(occupation['organization']) ||
+          this.extractEntityName(occupation['occupationLocation']);
         if (!title && !organization) continue;
         experiences.push({
           title: title || organization || 'Role',

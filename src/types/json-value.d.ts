@@ -1,2 +1,2 @@
 declare type JsonPrimitive = string | number | boolean | null;
-declare type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+declare type JsonValue = Parameters<<T>(value: T) => T>[0];
