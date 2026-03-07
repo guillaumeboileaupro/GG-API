@@ -26,6 +26,7 @@ import { FilesModule } from './files/files.module';
 import { ContactsModule } from './contacts/contacts.module';
 import { PublicContactModule } from './public-contact/public-contact.module';
 import { WeatherModule } from './weather/weather.module';
+import { VaultModule } from './vault/vault.module';
 
 @Module({
   imports: [
@@ -53,7 +54,8 @@ import { WeatherModule } from './weather/weather.module';
     FilesModule,
     ContactsModule,
     PublicContactModule,
-    WeatherModule
+    WeatherModule,
+    VaultModule
   ],
   providers: [AuthorizationService]
 })
