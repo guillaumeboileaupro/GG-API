@@ -40,6 +40,10 @@ export class AdminUserFeatureFlagsDto {
 
   @IsOptional()
   @IsBoolean()
+  passwordManager?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
   notes?: boolean;
 
   @IsOptional()
