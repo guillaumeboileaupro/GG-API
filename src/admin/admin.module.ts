@@ -12,6 +12,7 @@ import { StorageRedundancyRun, StorageRedundancyRunSchema } from './schemas/stor
 import { AdminMakeLogsService } from './admin-make-logs.service';
 import { AdminErrorLogsService } from './admin-error-logs.service';
 import { AdminStorageRedundancyService } from './admin-storage-redundancy.service';
+import { VaultModule } from '../vault/vault.module';
 
 @Module({
   imports: [
@@ -21,7 +22,8 @@ import { AdminStorageRedundancyService } from './admin-storage-redundancy.servic
       { name: AclRule.name, schema: AclRuleSchema },
       { name: StorageRedundancyRun.name, schema: StorageRedundancyRunSchema }
     ]),
-    AclRulesModule
+    AclRulesModule,
+    VaultModule
   ],
   controllers: [AdminController],
   providers: [

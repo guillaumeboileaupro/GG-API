@@ -2,7 +2,13 @@ import { BadRequestException, Injectable, NotFoundException, OnModuleInit, Unaut
 import { InjectModel } from '@nestjs/mongoose';
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
 import { Model, Types } from 'mongoose';
-import { VaultEntryDto, VaultEntrySecretDto } from 'personal-cloud-shared';
+import {
+  VaultEntryDto,
+  VaultEntrySecretDto,
+  VaultPasswordCheckDto,
+  VaultPasswordCheckLevel,
+  VaultPasswordChecksDto
+} from 'personal-cloud-shared';
 import { appConfig } from '../common/config';
 import { CreateVaultEntryDto, UpdateVaultEntryDto } from './dto/vault-entry.dto';
 import { VaultEntry, VaultEntryDocument } from './schemas/vault-entry.schema';
@@ -177,6 +183,70 @@ export class VaultService implements OnModuleInit {
     };
   }
 
+  async getPasswordChecks(userId: string): Promise<VaultPasswordChecksDto> {
+    const ownerId = this.toObjectId(userId);
+    const entries = await this.vaultModel
+      .find({ userId: ownerId })
+      .select({ _id: 1, passwordEnc: 1, passwordIv: 1, passwordTag: 1 })
+      .lean();
+
+    const passwordsById: Record<string, string> = {};
+    for (const entry of entries) {
+      try {
+        passwordsById[String(entry._id)] = this.decryptValue(entry.passwordEnc, entry.passwordIv, entry.passwordTag);
+      } catch {
+        passwordsById[String(entry._id)] = '';
+      }
+    }
+
+    const useCountByFingerprint: Record<string, number> = {};
+    for (const password of Object.values(passwordsById)) {
+      if (!password) continue;
+      const fingerprint = this.passwordFingerprint(password);
+      useCountByFingerprint[fingerprint] = (useCountByFingerprint[fingerprint] || 0) + 1;
+    }
+
+    const items: VaultPasswordCheckDto[] = [];
+    for (const entry of entries) {
+      const entryId = String(entry._id);
+      const password = passwordsById[entryId];
+      if (!password) {
+        items.push({
+          entryId,
+          available: false,
+          score: 0,
+          level: 'unknown',
+          reused: 0
+        });
+        continue;
+      }
+      const score = this.scorePassword(password);
+      const level = this.levelFromScore(score);
+      const fingerprint = this.passwordFingerprint(password);
+      const reused = Math.max(0, (useCountByFingerprint[fingerprint] || 0) - 1);
+      items.push({
+        entryId,
+        available: true,
+        score,
+        level,
+        reused
+      });
+    }
+
+    return {
+      items,
+      generatedAt: new Date().toISOString()
+    };
+  }
+
+  decryptStoredValue(enc: string, iv: string, tag: string): string {
+    return this.decryptValue(enc, iv, tag);
+  }
+
+  decryptStoredOptionalValue(enc?: string, iv?: string, tag?: string): string {
+    return this.decryptOptionalValue(enc, iv, tag);
+  }
+
   private serializeEntry(entry: VaultEntrySerializedInput): VaultEntryDto {
     return {
       id: String(entry._id),
@@ -320,5 +390,44 @@ export class VaultService implements OnModuleInit {
     } catch {
       throw new UnauthorizedException('Vault secret cannot be decrypted');
     }
+  }
+
+  private scorePassword(password: string): number {
+    if (!password) {
+      return 0;
+    }
+    const hasLower = /[a-z]/.test(password);
+    const hasUpper = /[A-Z]/.test(password);
+    const hasDigit = /[0-9]/.test(password);
+    const hasSymbol = /[^a-zA-Z0-9]/.test(password);
+    const categories = [hasLower, hasUpper, hasDigit, hasSymbol].filter(Boolean).length;
+
+    let score = 0;
+    if (password.length >= 10) score += 1;
+    if (password.length >= 14) score += 1;
+    if (categories >= 3) score += 1;
+    if (password.length >= 20 && categories === 4) score += 1;
+    return Math.max(0, Math.min(4, score));
+  }
+
+  private levelFromScore(score: number): VaultPasswordCheckLevel {
+    if (score <= 1) return 'weak';
+    if (score === 2) return 'medium';
+    if (score === 3) return 'strong';
+    return 'very-strong';
+  }
+
+  private passwordFingerprint(password: string): string {
+    let hash = 2166136261;
+    for (let index = 0; index < password.length; index += 1) {
+      hash ^= password.charCodeAt(index);
+      hash +=
+        (hash << 1) +
+        (hash << 4) +
+        (hash << 7) +
+        (hash << 8) +
+        (hash << 24);
+    }
+    return `${password.length}:${(hash >>> 0).toString(16)}`;
   }
 }
