@@ -3,6 +3,29 @@ import { Document, Types } from 'mongoose';
 
 export type UserDocument = User & Document;
 
+@Schema({ _id: false })
+export class VaultwardenSyncState {
+  @Prop({ default: false })
+  provisioned!: boolean;
+
+  @Prop({ default: 'never' })
+  provisionStatus!: 'never' | 'success' | 'error' | 'disabled';
+
+  @Prop()
+  lastProvisionAttemptAt?: Date;
+
+  @Prop()
+  lastProvisionedAt?: Date;
+
+  @Prop({ default: '' })
+  lastProvisionMessage?: string;
+
+  @Prop()
+  lastSyncPreparedAt?: Date;
+}
+
+export const VaultwardenSyncStateSchema = SchemaFactory.createForClass(VaultwardenSyncState);
+
 @Schema({ timestamps: true })
 export class User {
   @Prop({ required: true, unique: true, lowercase: true, trim: true })
@@ -73,6 +96,9 @@ export class User {
 
   @Prop()
   mfaSecretTag?: string;
+
+  @Prop({ type: VaultwardenSyncStateSchema, default: () => ({}) })
+  vaultwardenSync?: VaultwardenSyncState;
 
   @Prop()
   createdAt?: Date;

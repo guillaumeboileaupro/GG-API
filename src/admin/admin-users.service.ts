@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
@@ -6,6 +6,7 @@ import { randomBytes } from 'crypto';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { Group, GroupDocument } from '../groups/schemas/group.schema';
 import { UserFeatureKey, normalizeUserFeatureFlags } from '../users/user-feature-flags';
+import { VaultwardenBridgeService } from '../vault/vaultwarden-bridge.service';
 
 type AdminUserDto = {
   id: string;
@@ -22,7 +23,8 @@ type AdminUserDto = {
 export class AdminUsersService {
   constructor(
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
-    @InjectModel(Group.name) private readonly groupModel: Model<GroupDocument>
+    @InjectModel(Group.name) private readonly groupModel: Model<GroupDocument>,
+    @Optional() private readonly vaultwardenBridge?: VaultwardenBridgeService
   ) {}
 
   async list(): Promise<AdminUserDto[]> {
@@ -59,6 +61,7 @@ export class AdminUsersService {
     });
     const saved = await created.save();
     await this.applyGroupMembership(saved._id, [], groupIds);
+    await this.vaultwardenBridge?.autoProvisionUser(saved._id.toString(), 'admin');
     return this.toDto(saved);
   }
 

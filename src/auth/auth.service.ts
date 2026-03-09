@@ -17,6 +17,7 @@ import { EphemeralStateService } from '../common/ephemeral-state.service';
 import { SecurityEventService } from '../common/security-event.service';
 import { UsersService } from '../users/users.service';
 import { UserDocument } from '../users/schemas/user.schema';
+import { VaultwardenBridgeService } from '../vault/vaultwarden-bridge.service';
 import { RefreshToken, RefreshTokenDocument } from './schemas/refresh-token.schema';
 import { UserSession, UserSessionDocument } from './schemas/user-session.schema';
 import { ResetPasswordDto } from './dto/auth-request.dto';
@@ -44,7 +45,8 @@ export class AuthService implements OnModuleInit {
     @InjectModel(RefreshToken.name) private readonly refreshModel: Model<RefreshTokenDocument>,
     @InjectModel(UserSession.name) private readonly sessionModel: Model<UserSessionDocument>,
     private readonly stateStore: EphemeralStateService,
-    @Optional() private readonly securityEvents?: SecurityEventService
+    @Optional() private readonly securityEvents?: SecurityEventService,
+    @Optional() private readonly vaultwardenBridge?: VaultwardenBridgeService
   ) {}
 
   async onModuleInit() {
@@ -72,6 +74,10 @@ export class AuthService implements OnModuleInit {
           displayName: appConfig.bootstrapAdminDisplayName || 'Admin',
           role: 'admin'
         });
+        const admin = await this.usersService.findByEmail(adminEmail);
+        if (admin) {
+          await this.vaultwardenBridge?.autoProvisionUser(admin._id.toString(), 'admin');
+        }
         this.logger.log(`Bootstrap admin created for ${this.safeEmail(adminEmail)}`);
       }
     } catch (err) {
@@ -94,12 +100,13 @@ export class AuthService implements OnModuleInit {
       return this.buildAuthResponse(existingUser, meta);
     }
     const passwordHash = await bcrypt.hash(payload.password, 10);
-    await this.usersService.create({
+    const created = await this.usersService.create({
       ...payload,
       passwordHash,
       role: 'user',
       isActive: false
     });
+    await this.vaultwardenBridge?.autoProvisionUser(created._id.toString(), 'register');
     throw new UnauthorizedException('Account pending admin approval');
   }
 
@@ -111,10 +118,10 @@ export class AuthService implements OnModuleInit {
     const { email, password } = body;
     const user = await this.usersService.findByEmail(email);
     if (!user) {
-      this.logger.warn(`Login failed: JsonValue email (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
+      this.logger.warn(`Login failed: unknown email (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
       await this.recordAuthFailure(
         'auth_login_failed',
-        `Login failed: JsonValue email (${this.safeEmail(email)})`,
+        `Login failed: unknown email (${this.safeEmail(email)})`,
         meta,
         this.safeEmail(email)
       );
@@ -165,6 +172,7 @@ export class AuthService implements OnModuleInit {
 
     this.ensureMfaIfEnabled(user, body.otpCode);
     await this.usersService.updateLastLogin(user._id.toString());
+    await this.vaultwardenBridge?.autoProvisionUser(user._id.toString(), 'login');
     return this.buildAuthResponse(user, meta);
   }
 
