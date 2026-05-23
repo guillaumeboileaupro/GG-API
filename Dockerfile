@@ -36,13 +36,15 @@ RUN if [ -f package-lock.json ]; then npm ci --omit=dev --ignore-scripts; else n
   && chmod -R a+rX /ms-playwright
 
 COPY --from=build /workspace/personal-cloud-api/dist ./dist
+COPY personal-cloud-api/docker/wait-for-deps.sh /usr/local/bin/wait-for-deps.sh
+RUN chmod 755 /usr/local/bin/wait-for-deps.sh
 
 RUN useradd -m appuser
 USER appuser
 
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD node -e "require('http').get('http://127.0.0.1:' + (process.env.PORT || 3000) + '/docs', (res) => process.exit(res.statusCode >= 200 && res.statusCode < 500 ? 0 : 1)).on('error', () => process.exit(1));"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=5 \
+  CMD node -e "require('http').get('http://127.0.0.1:' + (process.env.PORT || 3000) + '/health', (res) => process.exit(res.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1));"
 
-CMD ["node", "dist/main.js"]
+CMD ["/usr/local/bin/wait-for-deps.sh"]
