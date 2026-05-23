@@ -90,7 +90,7 @@ export class AuthService implements OnModuleInit {
     const existingUser = await this.usersService.findByEmail(payload.email);
     if (existingUser) {
       // Si l'utilisateur existe déjà et que le mot de passe correspond, on renvoie simplement une session.
-      const match = await bcrypt.compare(payload.password, existingUser.passwordHash);
+      const match = await this.safePasswordCompare(payload.password, existingUser.passwordHash);
       if (!match) {
         throw new ConflictException('Email already in use');
       }
@@ -157,7 +157,7 @@ export class AuthService implements OnModuleInit {
       throw new UnauthorizedException('Admin MFA required');
     }
 
-    const match = await bcrypt.compare(password, user.passwordHash);
+    const match = await this.safePasswordCompare(password, user.passwordHash);
     if (!match) {
       this.logger.warn(`Login failed: invalid password (${this.safeEmail(email)}) from ${this.safeIp(meta?.ip)}`);
       await this.recordAuthFailure(
@@ -227,8 +227,9 @@ export class AuthService implements OnModuleInit {
   }
 
   async refresh(userId: string, refreshToken: string, meta?: { userAgent?: string; ip?: string; requestId?: string }): Promise<AuthSessionDto> {
+    const userObjectId = this.toObjectIdOrUnauthorized(userId, 'Invalid refresh token');
     const storedTokens = await this.refreshModel
-      .find({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } })
+      .find({ userId: userObjectId, revokedAt: { $exists: false } })
       .exec();
 
     if (storedTokens.length === 0) {
@@ -294,13 +295,14 @@ export class AuthService implements OnModuleInit {
   }
 
   async logout(userId: string, refreshToken?: string): Promise<{ ok: true }> {
+    const userObjectId = this.toObjectIdOrUnauthorized(userId, 'Invalid refresh token');
     if (!refreshToken) {
       await this.revokeAllSessions(userId);
       return { ok: true };
     }
 
     const active = await this.refreshModel
-      .find({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } })
+      .find({ userId: userObjectId, revokedAt: { $exists: false } })
       .exec();
     const matched = await this.findMatchingRefreshToken(active, refreshToken);
     if (matched) {
@@ -308,7 +310,7 @@ export class AuthService implements OnModuleInit {
       await matched.save();
       await this.sessionModel
         .updateMany(
-          { userId: new Types.ObjectId(userId), refreshTokenHash: matched.tokenHash, revokedAt: { $exists: false } },
+          { userId: userObjectId, refreshTokenHash: matched.tokenHash, revokedAt: { $exists: false } },
           { revokedAt: new Date() }
         )
         .exec();
@@ -365,20 +367,39 @@ export class AuthService implements OnModuleInit {
     for (const token of tokens) {
       // Constant-time compare via bcrypt
       // eslint-disable-next-line no-await-in-loop
-      const matches = await bcrypt.compare(refreshToken, token.tokenHash);
+      const matches = await this.safePasswordCompare(refreshToken, token.tokenHash);
       if (matches) return token;
     }
     return null;
   }
 
   private async revokeAllSessions(userId: string): Promise<void> {
+    const userObjectId = this.toObjectIdOrUnauthorized(userId, 'Invalid refresh token');
     const now = new Date();
     await this.refreshModel
-      .updateMany({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } }, { revokedAt: now })
+      .updateMany({ userId: userObjectId, revokedAt: { $exists: false } }, { revokedAt: now })
       .exec();
     await this.sessionModel
-      .updateMany({ userId: new Types.ObjectId(userId), revokedAt: { $exists: false } }, { revokedAt: now })
+      .updateMany({ userId: userObjectId, revokedAt: { $exists: false } }, { revokedAt: now })
       .exec();
+  }
+
+  private async safePasswordCompare(plain: string, hash?: string | null): Promise<boolean> {
+    if (!hash || typeof hash !== 'string' || !hash.trim()) {
+      return false;
+    }
+    try {
+      return await bcrypt.compare(plain, hash);
+    } catch {
+      return false;
+    }
+  }
+
+  private toObjectIdOrUnauthorized(userId: string, message: string): Types.ObjectId {
+    if (!Types.ObjectId.isValid(userId)) {
+      throw new UnauthorizedException(message);
+    }
+    return new Types.ObjectId(userId);
   }
 
   private safeEmail(email?: string): string {

@@ -131,9 +131,22 @@ describe('AuthService', () => {
     await expect(service.login({ email: 'nope', password: 'x' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
+  it('login throws Unauthorized when stored password hash is missing', async () => {
+    const existing = makeUser({ passwordHash: '' });
+    (usersService.findByEmail as jest.Mock).mockResolvedValue(existing);
+
+    await expect(service.login({ email: existing.email, password: 'secret' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(bcrypt.compare).not.toHaveBeenCalled();
+  });
+
   it('refresh throws Unauthorized when no stored tokens', async () => {
     (refreshModel.find as jest.Mock).mockReturnValue({ exec: () => Promise.resolve([]) });
     await expect(service.refresh('507f1f77bcf86cd799439011', 'refresh-token')).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('refresh throws Unauthorized when user id is invalid', async () => {
+    await expect(service.refresh('not-an-object-id', 'refresh-token')).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(refreshModel.find).not.toHaveBeenCalled();
   });
 
   it('refresh rotates token and returns new session', async () => {
