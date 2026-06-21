@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -167,5 +167,215 @@ describe('StorageService redundancy fallback', () => {
     await fs.unlink(primaryPath);
     const opened = await service.openFile(userA, 'disk1', 'docs/report.txt');
     expect(opened.fullPath).toBe(mirrorPath);
+  });
+});
+
+describe('StorageService behaviors', () => {
+  let tempRoot: string;
+  let service: StorageService;
+  let previousStorageVolumes: string | undefined;
+  const ownerId = '507f1f77bcf86cd799439011';
+  const existingFolderId = '507f1f77bcf86cd799439101';
+  const createdFileId = '507f1f77bcf86cd799439102';
+  let fileModel: any;
+  let photoModel: any;
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(join(tmpdir(), 'pc-storage-behavior-'));
+    previousStorageVolumes = process.env.STORAGE_VOLUMES;
+    process.env.STORAGE_VOLUMES = JSON.stringify([
+      {
+        id: 'local',
+        label: 'Local',
+        mountPath: tempRoot,
+        isDefault: true,
+        storageType: 'local'
+      }
+    ]);
+    resetStorageVolumesCache();
+
+    fileModel = jest.fn().mockImplementation((payload) => ({
+      ...payload,
+      _id: createdFileId,
+      save: jest.fn().mockResolvedValue({
+        ...payload,
+        _id: createdFileId
+      })
+    }));
+    fileModel.find = jest.fn(() => query([]));
+    fileModel.findOne = jest.fn(() => query(null));
+
+    photoModel = {
+      find: jest.fn(() => query([]))
+    };
+
+    service = new StorageService(fileModel, photoModel as any);
+  });
+
+  afterEach(async () => {
+    if (previousStorageVolumes === undefined) {
+      delete process.env.STORAGE_VOLUMES;
+    } else {
+      process.env.STORAGE_VOLUMES = previousStorageVolumes;
+    }
+    resetStorageVolumesCache();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it('sanitizes nested upload paths and allocates unique names', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    const results = await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'nested/report.txt',
+        size: 5,
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File,
+      {
+        originalname: 'nested/report.txt',
+        size: 7,
+        buffer: Buffer.from('goodbye')
+      } as Express.Multer.File
+    ]);
+
+    expect(results.map((item) => item.path)).toEqual(['docs/nested/report.txt', 'docs/nested/report (1).txt']);
+
+    const firstSaved = join(tempRoot, ownerId, 'docs', 'nested', 'report.txt');
+    const secondSaved = join(tempRoot, ownerId, 'docs', 'nested', 'report (1).txt');
+    await expect(fs.readFile(firstSaved, 'utf8')).resolves.toBe('hello');
+    await expect(fs.readFile(secondSaved, 'utf8')).resolves.toBe('goodbye');
+  });
+
+  it('rejects invalid upload requests and destination errors', async () => {
+    await expect(service.uploadFiles(ownerId, 'local', '', [])).rejects.toThrow('files are required');
+    await expect(
+      service.uploadFiles(ownerId, 'local', 'missing', [
+        {
+          originalname: 'report.txt',
+          buffer: Buffer.from('hello')
+        } as Express.Multer.File
+      ])
+    ).rejects.toThrow('Destination folder not found');
+
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    await expect(
+      service.uploadFiles(ownerId, 'local', 'docs/report.txt', [
+        {
+          originalname: 'other.txt',
+          buffer: Buffer.from('other')
+        } as Express.Multer.File
+      ])
+    ).rejects.toThrow('Destination path must be a folder');
+
+    await expect(
+      service.uploadFiles(ownerId, 'local', 'docs', [
+        {
+          originalname: '../escape.txt',
+          buffer: Buffer.from('bad')
+        } as Express.Multer.File
+      ])
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('creates metadata targets from existing folders and files', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        size: 5,
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    fileModel.findOne
+      .mockReturnValueOnce(
+        query({
+          _id: existingFolderId,
+          name: 'docs'
+        })
+      )
+      .mockReturnValueOnce(query(null));
+
+    const folderTarget = await service.ensureTarget(ownerId, 'local', 'docs', 'folder');
+    expect(folderTarget).toEqual({
+      targetType: 'folder',
+      targetId: existingFolderId,
+      targetName: 'docs'
+    });
+
+    const fileTarget = await service.ensureTarget(ownerId, 'local', 'docs/report.txt', 'file');
+    expect(fileTarget).toEqual({
+      targetType: 'file',
+      targetId: createdFileId,
+      targetName: 'report.txt'
+    });
+    expect(fileModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'report.txt',
+        isFolder: false,
+        mimeType: 'text/plain',
+        size: 5
+      })
+    );
+  });
+
+  it('lists entries with drive and photo identifiers', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        size: 5,
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const reportFileId = '507f1f77bcf86cd799439120';
+    fileModel.find.mockReturnValueOnce(
+      query([
+        {
+          _id: { toString: () => reportFileId },
+          storageKey: `${ownerId}/docs/report.txt`,
+          isFolder: false
+        }
+      ])
+    );
+    photoModel.find.mockReturnValueOnce(
+      query([
+        {
+          _id: { toString: () => '507f1f77bcf86cd799439121' },
+          fileId: { toString: () => reportFileId }
+        }
+      ])
+    );
+
+    const items = await service.listEntries(ownerId, 'local', 'docs');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      name: 'report.txt',
+      driveFileId: reportFileId,
+      photoId: '507f1f77bcf86cd799439121'
+    });
+  });
+
+  it('rejects invalid open and move requests', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    await expect(service.openFile(ownerId, 'local', '')).rejects.toThrow('path is required');
+    await expect(service.openFile(ownerId, 'local', 'docs')).rejects.toThrow('Not a file');
+    await expect(service.moveItem(ownerId, 'local', 'docs', 'docs/archive')).rejects.toThrow(
+      'Cannot move a folder inside itself'
+    );
   });
 });

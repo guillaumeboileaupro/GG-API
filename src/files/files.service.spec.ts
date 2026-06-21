@@ -112,4 +112,107 @@ describe('FilesService', () => {
       )
     ).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('renames uploaded files when a name collision already exists', async () => {
+    await service.createFolder('user-1', 'docs');
+    await service.upload('user-1', makeUpload('report.txt', 'first'), 'docs');
+
+    const second = await service.upload('user-1', makeUpload('report.txt', 'second'), 'docs');
+
+    expect(second.path).toBe('docs/report (1).txt');
+    const names = (await service.list('user-1', 'docs')).items.map((item) => item.name);
+    expect(names).toEqual(['report (1).txt', 'report.txt']);
+  });
+
+  it('rejects missing upload payloads and invalid destination paths', async () => {
+    await expect(service.upload('user-1', null as any)).rejects.toBeInstanceOf(BadRequestException);
+
+    await service.createFolder('user-1', 'docs');
+    await service.upload('user-1', makeUpload('note.txt', 'body'), 'docs');
+
+    await expect(service.upload('user-1', makeUpload('other.txt', 'body'), 'missing')).rejects.toThrow(
+      'Destination folder not found'
+    );
+    await expect(service.upload('user-1', makeUpload('other.txt', 'body'), 'docs/note.txt')).rejects.toThrow(
+      'Destination path must be a folder'
+    );
+  });
+
+  it('supports move fallback across devices and rejects destination collisions', async () => {
+    await service.createFolder('user-1', 'docs');
+    await service.upload('user-1', makeUpload('report.txt', 'payload'), 'docs');
+    await service.upload('user-1', makeUpload('taken.txt', 'payload'), 'docs');
+
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+
+    const moved = await service.move('user-1', 'docs/report.txt', 'docs/report-moved.txt');
+    expect(moved.path).toBe('docs/report-moved.txt');
+
+    renameSpy.mockRestore();
+
+    const movedDownload = await service.prepareDownload('user-1', 'docs/report-moved.txt');
+    await expect(fs.readFile(movedDownload.fullPath, 'utf8')).resolves.toBe('payload');
+    await expect(service.move('user-1', 'docs/report-moved.txt', 'docs/taken.txt')).rejects.toThrow(
+      'Destination already exists'
+    );
+  });
+
+  it('covers ZIP inspection and extraction flows', async () => {
+    const { zipSync } = require('fflate') as {
+      zipSync: (entries: Record<string, Uint8Array>) => Uint8Array;
+    };
+
+    await service.createFolder('user-1', 'archives');
+    const archive = zipSync({
+      'docs/hello.txt': new Uint8Array(Buffer.from('hello')),
+      'docs/nested/data.json': new Uint8Array(Buffer.from('{"ok":true}'))
+    });
+
+    await service.upload(
+      'user-1',
+      {
+        originalname: 'bundle.zip',
+        mimetype: 'application/zip',
+        buffer: Buffer.from(archive)
+      } as any,
+      'archives'
+    );
+
+    const inspected = await service.inspectZip('user-1', 'archives/bundle.zip');
+    expect(inspected.entries).toEqual([
+      { path: 'docs/hello.txt', size: 5 },
+      { path: 'docs/nested/data.json', size: 11 }
+    ]);
+
+    const extracted = await service.extractZip('user-1', 'archives/bundle.zip', 'unzipped', ['docs/hello.txt']);
+    expect(extracted).toEqual({ ok: true, destinationPath: 'unzipped', extracted: 1 });
+
+    const saved = await service.prepareDownload('user-1', 'unzipped/docs/hello.txt');
+    await expect(fs.readFile(saved.fullPath, 'utf8')).resolves.toBe('hello');
+    await expect(service.prepareDownload('user-1', 'unzipped/docs/nested/data.json')).rejects.toThrow('File not found');
+  });
+
+  it('rejects invalid ZIP requests and missing upload payload content', async () => {
+    await service.createFolder('user-1', 'archives');
+    await service.upload(
+      'user-1',
+      {
+        originalname: 'notes.txt',
+        mimetype: 'text/plain',
+        buffer: Buffer.from('plain')
+      } as any,
+      'archives'
+    );
+
+    await expect(service.inspectZip('user-1', 'archives/notes.txt')).rejects.toThrow('Only .zip files are supported');
+    await expect(
+      service.upload(
+        'user-1',
+        {
+          originalname: 'broken.bin',
+          mimetype: 'application/octet-stream'
+        } as any
+      )
+    ).rejects.toThrow('Missing uploaded file payload');
+  });
 });
