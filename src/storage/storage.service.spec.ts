@@ -440,4 +440,99 @@ describe('StorageService behaviors', () => {
     expect((service as any).sanitizeEntryName(' report?.txt ')).toBe('report_.txt');
     expect(() => (service as any).sanitizeEntryName('..')).toThrow(BadRequestException);
   });
+
+  it('covers root listing bootstrap, unknown volume, and empty metadata branches', async () => {
+    const rootItems = await service.listEntries(ownerId, 'local', '');
+    expect(rootItems).toEqual([]);
+
+    await expect(service.listEntries(ownerId, 'unknown', '')).rejects.toThrow('Unknown volume');
+    await expect(service.listEntries('   ', 'local', '')).rejects.toThrow('Invalid user id');
+  });
+
+  it('handles delete and move with symlinks, same paths and mirror cleanup fallbacks', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const symlinkPath = join(tempRoot, ownerId, 'docs', 'linked.txt');
+    await fs.symlink(join(tempRoot, ownerId, 'docs', 'report.txt'), symlinkPath);
+
+    await expect(service.deleteItem(ownerId, 'local', 'docs/linked.txt')).rejects.toThrow('Symbolic links are not allowed');
+    await expect(service.moveItem(ownerId, 'local', 'docs/linked.txt', 'docs/other.txt')).rejects.toThrow(
+      'Symbolic links are not allowed'
+    );
+
+    await expect(service.moveItem(ownerId, 'local', 'docs/report.txt', 'docs/report.txt')).resolves.toEqual({
+      ok: true,
+      path: 'docs/report.txt'
+    });
+
+    await expect((service as any).removePathIfExists(ownerId, 'local', 'docs/missing.txt')).resolves.toBeUndefined();
+  });
+
+  it('covers helper fallbacks for uploads, cross-volume copy and deletion', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const filePath = join(tempRoot, ownerId, 'docs', 'report.txt');
+    const copyTarget = join(tempRoot, ownerId, 'docs', 'copied.txt');
+    await expect((service as any).copyPathAcrossVolumes(ownerId, 'local', 'docs/report.txt', 'local', 'docs/copied.txt')).resolves.toBeUndefined();
+    await expect(fs.readFile(copyTarget, 'utf8')).resolves.toBe('hello');
+
+    const dirTarget = join(tempRoot, ownerId, 'docs-copy');
+    await expect((service as any).copyPathAcrossVolumes(ownerId, 'local', 'docs', 'local', 'docs-copy')).resolves.toBeUndefined();
+    await expect(fs.access(dirTarget)).resolves.toBeUndefined();
+
+    jest.spyOn(fs, 'lstat').mockResolvedValueOnce({
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => false
+    } as any);
+    await expect((service as any).copyPathAcrossVolumes(ownerId, 'local', 'docs/report.txt', 'local', 'docs/invalid')).rejects.toThrow(
+      'Unsupported path type'
+    );
+    jest.restoreAllMocks();
+
+    const tempUpload = join(tempRoot, 'temp-upload.txt');
+    await fs.writeFile(tempUpload, 'from-path', 'utf8');
+    await expect((service as any).persistUploadedFile({ path: tempUpload } as Express.Multer.File, join(tempRoot, ownerId, 'from-path.txt'))).resolves.toBe(9);
+    await expect((service as any).persistUploadedFile({} as Express.Multer.File, join(tempRoot, ownerId, 'missing.txt'))).rejects.toThrow(
+      'Missing uploaded file payload'
+    );
+  });
+
+  it('covers mime/path/name helpers and allocation exhaustion', async () => {
+    expect((service as any).guessMimeType('image.heic')).toBe('image/heif');
+    expect((service as any).guessMimeType('image.avif')).toBe('image/avif');
+    expect((service as any).guessMimeType('track.mp3')).toBe('audio/mpeg');
+    expect((service as any).normalizeIncomingUploadPath('')).toBe('file');
+    expect((service as any).normalizeIncomingUploadPath('nested\\report.txt')).toBe('nested/report.txt');
+    expect(() => (service as any).normalizeIncomingUploadPath('../escape.txt')).toThrow('Invalid upload path');
+    expect((service as any).normalizeRelativePath('nested\\path')).toBe('nested/path');
+    expect(() => (service as any).normalizeRelativePath('/etc')).toThrow('Invalid path');
+    expect(() => (service as any).sanitizeOwnerId('   ')).toThrow('Invalid user id');
+
+    jest.spyOn(fs, 'access').mockResolvedValue(undefined as any);
+    await expect((service as any).resolveUniqueTargetPath(tempRoot, 'report.txt')).rejects.toThrow('Unable to allocate filename');
+    jest.restoreAllMocks();
+  });
+
+  it('covers ensureTarget and openFile not-found/error branches', async () => {
+    await expect(service.ensureTarget(ownerId, 'local', '', 'file')).rejects.toThrow('path is required');
+    await expect(service.ensureTarget(ownerId, 'local', 'missing.txt', 'file')).rejects.toThrow('Path not found');
+    await expect(service.openFile(ownerId, 'local', 'missing.txt')).rejects.toThrow('File not found');
+
+    const statSpy = jest.spyOn(fs, 'stat').mockRejectedValueOnce(Object.assign(new Error('boom'), { code: 'EACCES' }));
+    await expect(service.openFile(ownerId, 'local', 'blocked.txt')).rejects.toThrow('boom');
+    statSpy.mockRestore();
+  });
 });
