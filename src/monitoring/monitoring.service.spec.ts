@@ -437,4 +437,93 @@ describe('MonitoringService', () => {
     expect(history).toEqual([5, 8]);
     expect((service as any).toTrend(8, history)).toEqual({ current: 8, peak: 8, data: [5, 8] });
   });
+
+  it('returns default ports and rejects updates for unknown ports', async () => {
+    const createdConfig = {
+      ports: undefined,
+      save: jest.fn().mockResolvedValue(undefined)
+    };
+    modelMock.findOne.mockReturnValueOnce({ exec: () => Promise.resolve(null) });
+    modelMock.create.mockResolvedValue(createdConfig);
+
+    const ports = await (service as any).getPorts();
+    expect(ports).toEqual([]);
+    expect(modelMock.create).toHaveBeenCalled();
+    expect((service as any).defaultPorts()).toHaveLength(4);
+
+    const existingConfig = { ports: [{ id: 'web', name: 'Web' }], save: jest.fn() };
+    modelMock.findOne.mockReturnValueOnce({ exec: () => Promise.resolve(existingConfig) });
+    await expect(service.updatePort('missing', { open: false } as any)).rejects.toThrow('Port not found');
+  });
+
+  it('covers container memory fallback when docker and cgroup reads are unusable', async () => {
+    const fsMod = await import('fs');
+    jest.spyOn(service as any, 'getDockerContainerMemoryInfo').mockResolvedValue(null);
+    jest.spyOn(fsMod.promises, 'readFile').mockRejectedValue(new Error('missing cgroup'));
+
+    await expect((service as any).getContainerMemoryInfo()).resolves.toEqual({
+      usedMb: null,
+      limitMb: null,
+      usedPercent: null
+    });
+  });
+
+  it('covers empty docker stats, empty session output and storage/filesystem fallbacks', async () => {
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: ''
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: ''
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) =>
+        cb(new Error('df failed'))
+      );
+
+    await expect((service as any).getDockerContainerMemoryInfo()).resolves.toBeNull();
+    await expect((service as any).getActiveSessions()).resolves.toBe(0);
+    await expect((service as any).getStorageUsage()).resolves.toEqual({ usedGb: 0, totalGb: 0, percent: 0 });
+    await expect(service.getFilesystems()).resolves.toEqual({
+      generatedAt: expect.any(String),
+      items: [],
+      specialMounts: []
+    });
+  });
+
+  it('covers disk list edge cases when lsblk returns no usable disk entries', async () => {
+    jest.spyOn(service as any, 'getDfMap').mockResolvedValue({});
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/missing']);
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: JSON.stringify({
+          blockdevices: [
+            { name: 'loop0', type: 'loop', size: '0' },
+            { name: '', type: 'disk', size: '0' }
+          ]
+        })
+      })
+    );
+    jest.spyOn(service as any, 'getDiskTemp').mockResolvedValue(null);
+
+    const result = await (service as any).getDiskListWithFallback();
+    expect(result.disks).toEqual([
+      expect.objectContaining({
+        id: 'disk-1',
+        name: 'Disk 1',
+        sizeGb: 0,
+        usedGb: 0,
+        health: 'ok'
+      })
+    ]);
+    expect(result.warnings).toEqual([]);
+  });
 });
