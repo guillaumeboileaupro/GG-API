@@ -215,4 +215,137 @@ describe('FilesService', () => {
       )
     ).rejects.toThrow('Missing uploaded file payload');
   });
+
+  it('rejects conflicting folders, invalid user ids and non-file downloads', async () => {
+    await service.upload('user-1', makeUpload('report.txt', 'hello'));
+
+    await expect(service.createFolder('user-1', 'report.txt')).rejects.toThrow('A file already exists at this path');
+    await expect(service.list('   ')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.prepareDownload('user-1', '')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.prepareDownload('user-1', 'missing.txt')).rejects.toThrow('File not found');
+    await expect(service.prepareDownload('user-1', '.')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('handles delete and move edge cases safely', async () => {
+    await service.createFolder('user-1', 'docs');
+    await service.upload('user-1', makeUpload('report.txt', 'hello'), 'docs');
+
+    await expect(service.move('user-1', 'docs/report.txt', 'docs/report.txt')).resolves.toEqual({
+      ok: true,
+      path: 'docs/report.txt'
+    });
+    await expect(service.move('user-1', 'docs/missing.txt', 'docs/other.txt')).rejects.toThrow('Source path not found');
+    await expect(service.deletePath('user-1', 'docs/missing.txt')).rejects.toThrow('Path not found');
+    await expect(service.prepareDownload('user-1', 'docs')).rejects.toThrow('Path is not a file');
+  });
+
+  it('rejects symbolic links for listing-sensitive operations', async () => {
+    await service.createFolder('user-1', 'docs');
+    const userRoot = (service as any).getUserRoot('user-1');
+    const symlinkPath = join(userRoot, 'docs', 'linked.txt');
+
+    await fs.symlink(join(userRoot, 'missing-target.txt'), symlinkPath);
+
+    const list = await service.list('user-1', 'docs');
+    expect(list.items).toEqual([]);
+
+    await expect(service.deletePath('user-1', 'docs/linked.txt')).rejects.toThrow('Symbolic links are not allowed');
+    await expect(service.move('user-1', 'docs/linked.txt', 'docs/other.txt')).rejects.toThrow('Symbolic links are not allowed');
+  });
+
+  it('covers upload fallback, filename allocation exhaustion and mime detection helpers', async () => {
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EACCES' }));
+    await expect(
+      service.upload(
+        'user-1',
+        {
+          originalname: 'temp.txt',
+          mimetype: 'text/plain',
+          path: join(tempRoot, 'missing-temp-file.txt')
+        } as any
+      )
+    ).rejects.toThrow('busy');
+    renameSpy.mockRestore();
+
+    jest.spyOn(fs, 'access').mockResolvedValue(undefined as any);
+    await expect((service as any).resolveUniqueTargetPath(tempRoot, 'file.txt')).rejects.toThrow('Unable to allocate filename');
+    jest.restoreAllMocks();
+
+    expect((service as any).sanitizeFilename('bad<>:"/\\\\|?*.txt')).toBe('_.txt');
+    expect((service as any).sanitizeFilename('   ')).toBe('file');
+    expect((service as any).detectMimeType('photo.webp')).toBe('image/webp');
+    expect((service as any).detectMimeType('movie.mp4')).toBe('video/mp4');
+    expect((service as any).detectMimeType('unknown.bin')).toBe('application/octet-stream');
+  });
+
+  it('rejects invalid and oversized ZIP archives and empty entry selections', async () => {
+    const originalMaxUpload = appConfig.filesMaxUploadBytes;
+    const originalMaxEntries = appConfig.filesMaxZipEntries;
+    const originalMaxUncompressed = appConfig.filesMaxZipUncompressedBytes;
+    const zipLibSpy = jest.spyOn(service as any, 'getZipLib');
+
+    await service.createFolder('user-1', 'archives');
+    await service.upload(
+      'user-1',
+      {
+        originalname: 'bundle.zip',
+        mimetype: 'application/zip',
+        buffer: Buffer.from('fake-zip')
+      } as any,
+      'archives'
+    );
+
+    appConfig.filesMaxUploadBytes = 1;
+    await expect(service.inspectZip('user-1', 'archives/bundle.zip')).rejects.toThrow('ZIP exceeds allowed size limit');
+    appConfig.filesMaxUploadBytes = originalMaxUpload;
+
+    zipLibSpy.mockReturnValue({
+      unzipSync: () => ({})
+    });
+    await expect(service.inspectZip('user-1', 'archives/bundle.zip')).rejects.toThrow('ZIP archive is empty');
+
+    zipLibSpy.mockReturnValue({
+      unzipSync: () => ({ '../evil.txt': new Uint8Array(Buffer.from('boom')) })
+    });
+    await expect(service.inspectZip('user-1', 'archives/bundle.zip')).rejects.toThrow('Invalid ZIP entry path');
+
+    appConfig.filesMaxZipEntries = 1;
+    service = new FilesService();
+    jest.spyOn(service as any, 'getZipLib').mockReturnValue({
+      unzipSync: () => ({
+        'a.txt': new Uint8Array(Buffer.from('a')),
+        'b.txt': new Uint8Array(Buffer.from('b'))
+      })
+    });
+    await expect(service.inspectZip('user-1', 'archives/bundle.zip')).rejects.toThrow('ZIP contains too many entries');
+
+    appConfig.filesMaxZipEntries = originalMaxEntries;
+    appConfig.filesMaxZipUncompressedBytes = 2;
+    service = new FilesService();
+    jest.spyOn(service as any, 'getZipLib').mockReturnValue({
+      unzipSync: () => ({
+        'big.txt': new Uint8Array(Buffer.from('toolarge'))
+      })
+    });
+    await expect(service.inspectZip('user-1', 'archives/bundle.zip')).rejects.toThrow(
+      'ZIP uncompressed size exceeds allowed limit'
+    );
+
+    appConfig.filesMaxZipUncompressedBytes = originalMaxUncompressed;
+    service = new FilesService();
+    jest.spyOn(service as any, 'getZipLib').mockReturnValue({
+      unzipSync: () => ({
+        'docs/hello.txt': new Uint8Array(Buffer.from('hello'))
+      })
+    });
+    await expect(service.extractZip('user-1', 'archives/bundle.zip', 'out', ['   '])).resolves.toEqual({
+      ok: true,
+      destinationPath: 'out',
+      extracted: 1
+    });
+
+    appConfig.filesMaxUploadBytes = originalMaxUpload;
+    appConfig.filesMaxZipEntries = originalMaxEntries;
+    appConfig.filesMaxZipUncompressedBytes = originalMaxUncompressed;
+  });
 });
