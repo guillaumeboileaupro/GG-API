@@ -363,4 +363,78 @@ describe('MonitoringService', () => {
       })
     ]);
   });
+
+  it('covers cpu snapshot math and process/filesystem helper branches', async () => {
+    jest.spyOn(service as any, 'delay').mockResolvedValue(undefined);
+    const cpuAverageSpy = jest.spyOn(service as any, 'cpuAverage');
+
+    cpuAverageSpy
+      .mockReturnValueOnce({ idle: 10, total: 20 })
+      .mockReturnValueOnce({ idle: 30, total: 60 });
+    await expect((service as any).getCpuUsage()).resolves.toBe(50);
+
+    cpuAverageSpy
+      .mockReturnValueOnce({ idle: 10, total: 20 })
+      .mockReturnValueOnce({ idle: 10, total: 20 });
+    await expect((service as any).getCpuUsage()).resolves.toBe(0);
+
+    expect((service as any).parseNumber('12.5')).toBe(12.5);
+    expect((service as any).parseNumber(undefined)).toBe(0);
+    expect((service as any).parseProcessLine('bad line')).toBeNull();
+    expect((service as any).findMountInfo({ name: 'sdb', children: [{ name: 'sdb1', mountpoint: '/backup', fstype: 'ext4' }] })).toEqual({
+      mountpoint: '/backup',
+      fstype: 'ext4'
+    });
+    expect((service as any).findMountInfo({ name: 'sdc' })).toBeNull();
+    expect((service as any).isVirtualFilesystem('tmpfs', '/run')).toBe(true);
+    expect((service as any).isVirtualFilesystem('ext4', '/snap/core')).toBe(true);
+    expect((service as any).isVirtualFilesystem('ext4', '/data')).toBe(false);
+  });
+
+  it('returns safe fallbacks for docker stats, ping parsing, active sessions and smartctl parsing', async () => {
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'other-container\t123MiB / 2GiB\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'ping output without metrics'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) => cb(new Error('ss down')))
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: '194 Temperature_Celsius - - - - - - - not-a-number\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) => cb(new Error('smartctl down')));
+
+    await expect((service as any).getDockerContainerMemoryInfo()).resolves.toBeNull();
+    await expect((service as any).getPingStats()).resolves.toBeNull();
+    await expect((service as any).getActiveSessions()).resolves.toBe(0);
+    await expect((service as any).getDiskTemp('sda')).resolves.toBeNull();
+    await expect((service as any).getDiskTemp('sdb')).resolves.toBeNull();
+    await expect((service as any).getDiskTemp('')).resolves.toBeNull();
+  });
+
+  it('reads linux network samples directly and keeps empty history bounded', async () => {
+    jest.spyOn(fs, 'readFile').mockResolvedValue(
+      'Inter-|   Receive                                                |  Transmit\n' +
+        ' face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n' +
+        ' lo: 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0 0\n' +
+        'eth0: 200 0 0 0 0 0 0 0 400 0 0 0 0 0 0 0\n'
+    );
+
+    const sample = await (service as any).readNetDev();
+    expect(sample).toEqual(expect.objectContaining({ rxBytes: 200, txBytes: 400 }));
+
+    const history: number[] = [];
+    (service as any).pushHistory(history, Number.NaN, 2);
+    (service as any).pushHistory(history, 5, 2);
+    (service as any).pushHistory(history, 8, 2);
+    expect(history).toEqual([5, 8]);
+    expect((service as any).toTrend(8, history)).toEqual({ current: 8, peak: 8, data: [5, 8] });
+  });
 });
