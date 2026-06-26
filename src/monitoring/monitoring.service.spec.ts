@@ -1,11 +1,23 @@
+jest.mock('child_process', () => ({
+  execFile: jest.fn()
+}));
+
+import { execFile } from 'child_process';
 import { MonitoringService } from './monitoring.service';
+
+const execFileMock = execFile as unknown as jest.Mock;
 
 describe('MonitoringService', () => {
   let service: MonitoringService;
+  let modelMock: Record<string, any>;
 
   beforeEach(() => {
-    const modelMock = {};
+    modelMock = {
+      findOne: jest.fn(),
+      create: jest.fn()
+    };
     service = new MonitoringService(modelMock as any);
+    jest.clearAllMocks();
   });
 
   it('returns a stable summary JSON shape', async () => {
@@ -26,6 +38,7 @@ describe('MonitoringService', () => {
     jest.spyOn(service as any, 'getCpuTemp').mockResolvedValue(null);
     jest.spyOn(service as any, 'getLoadLabel').mockResolvedValue('0.1 / 0.2 / 0.3');
     jest.spyOn(service as any, 'getMemoryInfo').mockResolvedValue({ usedGb: 1, totalGb: 2, cachedGb: 0.5 });
+    jest.spyOn(service as any, 'getContainerMemoryInfo').mockResolvedValue({ usedMb: null, limitMb: null, usedPercent: null });
     jest.spyOn(service as any, 'getUptimeHours').mockResolvedValue(10);
     jest.spyOn(service as any, 'getPingStats').mockResolvedValue({ avg: 20, jitter: 1, loss: 0 });
     jest.spyOn(service as any, 'getNetworkSpeed').mockResolvedValue({ downloadMbps: 42, uploadMbps: 8 });
@@ -140,5 +153,112 @@ describe('MonitoringService', () => {
         uptimeSec: expect.any(Number)
       })
     );
+  });
+
+  it('updates an existing port and creates default config when missing', async () => {
+    const savedConfig = { ports: [{ id: 'api', name: 'API', open: true }], save: jest.fn().mockResolvedValue(undefined) };
+    modelMock.findOne.mockReturnValueOnce({ exec: () => Promise.resolve(null) }).mockReturnValueOnce({ exec: () => Promise.resolve(savedConfig) });
+    modelMock.create.mockResolvedValue(savedConfig);
+
+    const createdConfig = await (service as any).getOrCreateConfig();
+    const updated = await service.updatePort('api', { open: false, description: 'Updated' } as any);
+
+    expect(createdConfig).toBe(savedConfig);
+    expect(modelMock.create).toHaveBeenCalled();
+    expect(savedConfig.save).toHaveBeenCalled();
+    expect(updated).toEqual(expect.objectContaining({ id: 'api', open: false, description: 'Updated' }));
+  });
+
+  it('parses process and filesystem command output and handles fallbacks', async () => {
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: '123 root 10.5 2.5 20480 40960 88 node\nbad line\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 ext4 1048576 524288 524288 50% /data\n tmpfs tmpfs 1024 10 1014 1% /run\n'
+        })
+      );
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/', '/data']);
+
+    const processes = await service.getProcesses(5);
+    const filesystems = await service.getFilesystems();
+
+    expect(processes).toEqual({
+      generatedAt: expect.any(String),
+      total: 1,
+      items: [
+        {
+          pid: 123,
+          user: 'root',
+          cpuPercent: 10.5,
+          memPercent: 2.5,
+          rssMb: 20,
+          vszMb: 40,
+          elapsedSec: 88,
+          command: 'node'
+        }
+      ]
+    });
+    expect(filesystems.items).toEqual([
+      expect.objectContaining({
+        device: '/dev/sda1',
+        mount: '/data',
+        fsType: 'ext4',
+        usedPercent: 50
+      })
+    ]);
+    expect(filesystems.specialMounts).toEqual(['/data']);
+  });
+
+  it('parses docker memory stats and linux cgroup fallback', async () => {
+    const fsMod = await import('fs');
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: 'gg-project-api\t512MiB / 2GiB\n'
+      })
+    );
+
+    const dockerInfo = await (service as any).getContainerMemoryInfo();
+    expect(dockerInfo).toEqual({ usedMb: 512, limitMb: 2048, usedPercent: 25 });
+
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) => cb(new Error('docker down')));
+    jest.spyOn(fsMod.promises, 'readFile')
+      .mockResolvedValueOnce('104857600')
+      .mockResolvedValueOnce('209715200');
+
+    const cgroupInfo = await (service as any).getContainerMemoryInfo();
+    expect(cgroupInfo).toEqual({ usedMb: 100, limitMb: 200, usedPercent: 50 });
+  });
+
+  it('builds disk fallback data and helper branches consistently', async () => {
+    jest.spyOn(service as any, 'getDfMap').mockResolvedValue({
+      '/data': { sizeGb: 100, usedGb: 80, freeGb: 20, fsType: 'ext4' }
+    });
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) => cb(new Error('lsblk missing')));
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/data']);
+
+    const result = await (service as any).getDiskListWithFallback();
+
+    expect(result.warnings).toContain('lsblk unavailable');
+    expect(result.disks).toEqual([
+      expect.objectContaining({
+        mount: '/data',
+        sizeGb: 100,
+        usedGb: 80,
+        health: 'warning'
+      })
+    ]);
+
+    expect((service as any).resolveConnectionStatus(null)).toBe('offline');
+    expect((service as any).resolveConnectionStatus({ avg: 151, jitter: 1, loss: 0 })).toBe('degraded');
+    expect((service as any).resolveConnectionStatus({ avg: 20, jitter: 1, loss: 0 })).toBe('online');
+    expect((service as any).parseDockerMemoryToBytes('1.5GiB')).toBe(1.5 * 1024 ** 3);
+    expect((service as any).parseDockerMemoryToBytes('bad')).toBeNull();
+    expect((service as any).healthFromPercent(95)).toBe('critical');
+    expect((service as any).healthFromPercent(80)).toBe('warning');
+    expect((service as any).healthFromPercent(20)).toBe('ok');
   });
 });
