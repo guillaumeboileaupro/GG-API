@@ -281,6 +281,14 @@ describe('StorageService behaviors', () => {
         } as Express.Multer.File
       ])
     ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      service.uploadFiles(ownerId, 'local', 'docs', [
+        {
+          originalname: 'empty.txt'
+        } as Express.Multer.File
+      ])
+    ).resolves.toEqual([]);
   });
 
   it('creates metadata targets from existing folders and files', async () => {
@@ -323,6 +331,29 @@ describe('StorageService behaviors', () => {
         size: 5
       })
     );
+  });
+
+  it('validates target type mismatches and can create folder metadata', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        size: 5,
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    fileModel.findOne.mockReturnValue(query(null));
+
+    await expect(service.ensureTarget(ownerId, 'local', 'docs', 'file')).rejects.toThrow('Not a file');
+    await expect(service.ensureTarget(ownerId, 'local', 'docs/report.txt', 'folder')).rejects.toThrow('Not a folder');
+
+    const createdFolder = await service.ensureTarget(ownerId, 'local', 'docs', 'folder');
+    expect(createdFolder).toEqual({
+      targetType: 'folder',
+      targetId: createdFileId,
+      targetName: 'docs'
+    });
   });
 
   it('lists entries with drive and photo identifiers', async () => {
@@ -377,5 +408,36 @@ describe('StorageService behaviors', () => {
     await expect(service.moveItem(ownerId, 'local', 'docs', 'docs/archive')).rejects.toThrow(
       'Cannot move a folder inside itself'
     );
+  });
+
+  it('covers delete, move conflict and mime helper branches', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+    await service.uploadFiles(ownerId, 'local', '', [
+      {
+        originalname: 'movie.mov',
+        buffer: Buffer.from('video')
+      } as Express.Multer.File
+    ]);
+
+    await expect(service.deleteItem(ownerId, 'local', '')).rejects.toThrow('path is required');
+    await expect(service.deleteItem(ownerId, 'local', 'missing.txt')).rejects.toThrow('Path not found');
+
+    await expect(service.moveItem(ownerId, 'local', 'missing.txt', 'other.txt')).rejects.toThrow('Source path not found');
+    await expect(service.moveItem(ownerId, 'local', 'movie.mov', 'docs/report.txt')).rejects.toThrow(
+      'Destination already exists'
+    );
+
+    const opened = await service.openFile(ownerId, 'local', 'movie.mov');
+    expect(opened.mimeType).toBe('video/quicktime');
+
+    expect((service as any).guessMimeType('archive.bin')).toBe('application/octet-stream');
+    expect((service as any).sanitizeEntryName(' report?.txt ')).toBe('report_.txt');
+    expect(() => (service as any).sanitizeEntryName('..')).toThrow(BadRequestException);
   });
 });
