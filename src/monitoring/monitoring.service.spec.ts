@@ -3,6 +3,7 @@ jest.mock('child_process', () => ({
 }));
 
 import { execFile } from 'child_process';
+import { promises as fs } from 'fs';
 import { MonitoringService } from './monitoring.service';
 
 const execFileMock = execFile as unknown as jest.Mock;
@@ -260,5 +261,106 @@ describe('MonitoringService', () => {
     expect((service as any).healthFromPercent(95)).toBe('critical');
     expect((service as any).healthFromPercent(80)).toBe('warning');
     expect((service as any).healthFromPercent(20)).toBe('ok');
+  });
+
+  it('reads cpu temp, cached memory, ping and network stats from linux sources', async () => {
+    const readFileSpy = jest.spyOn(fs, 'readFile');
+    jest
+      .spyOn(fs, 'readdir')
+      .mockResolvedValue(['thermal_zone0', 'thermal_zone1'] as any);
+    readFileSpy
+      .mockResolvedValueOnce('gpu')
+      .mockResolvedValueOnce('cpu')
+      .mockResolvedValueOnce('42000')
+      .mockResolvedValueOnce('Cached:          1048576 kB\n');
+
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: '3 packets transmitted, 3 received, 0% packet loss\nrtt min/avg/max/mdev = 10.000/20.000/30.000/4.000 ms\n'
+      })
+    );
+
+    jest
+      .spyOn(service as any, 'readNetDev')
+      .mockResolvedValueOnce({ rxBytes: 1_000_000, txBytes: 500_000, ts: 1_000 })
+      .mockResolvedValueOnce({ rxBytes: 3_000_000, txBytes: 1_500_000, ts: 2_000 });
+    jest.spyOn(service as any, 'delay').mockResolvedValue(undefined);
+
+    await expect((service as any).getCpuTemp()).resolves.toBe(42);
+    await expect((service as any).getCachedMemoryGb()).resolves.toBe(1);
+    await expect((service as any).getPingStats()).resolves.toEqual({ avg: 20, jitter: 4, loss: 0 });
+    await expect((service as any).getNetworkSpeed()).resolves.toEqual({ downloadMbps: 16, uploadMbps: 8 });
+  });
+
+  it('returns safe fallbacks when linux metric sources or commands fail', async () => {
+    jest.spyOn(fs, 'readdir').mockRejectedValue(new Error('no thermal'));
+    jest.spyOn(fs, 'readFile').mockRejectedValue(new Error('no file'));
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) => cb(new Error('ping down')));
+    jest.spyOn(service as any, 'readNetDev').mockResolvedValue(null);
+
+    await expect((service as any).getCpuTemp()).resolves.toBeNull();
+    await expect((service as any).getCachedMemoryGb()).resolves.toBe(0);
+    await expect((service as any).getPingStats()).resolves.toBeNull();
+    await expect((service as any).getNetworkSpeed()).resolves.toEqual({ downloadMbps: 0, uploadMbps: 0 });
+  });
+
+  it('parses storage usage, df maps, lsblk disks and disk temperature helpers', async () => {
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1048576 524288 524288 50% /data\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout:
+            'Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 ext4 1048576 524288 524288 50% /data\n/dev/sdb1 ext4 2097152 1048576 1048576 50% /backup\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: JSON.stringify({
+            blockdevices: [
+              {
+                name: 'sda',
+                model: 'Samsung',
+                serial: 'SER',
+                size: '107374182400',
+                type: 'disk',
+                children: [{ mountpoint: '/data', fstype: 'ext4' }]
+              }
+            ]
+          })
+        })
+      );
+
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/data', '/backup']);
+
+    await expect((service as any).getStorageUsage()).resolves.toEqual({ usedGb: 0.5, totalGb: 1, percent: 50 });
+    await expect((service as any).getDfMap()).resolves.toEqual({
+      '/data': { sizeGb: 1, usedGb: 0.5, freeGb: 0.5, fsType: 'ext4' },
+      '/backup': { sizeGb: 2, usedGb: 1, freeGb: 1, fsType: 'ext4' }
+    });
+
+    jest.spyOn(service as any, 'getDfMap').mockResolvedValue({
+      '/data': { sizeGb: 1, usedGb: 0.5, freeGb: 0.5, fsType: 'ext4' },
+      '/backup': { sizeGb: 2, usedGb: 1, freeGb: 1, fsType: 'ext4' }
+    });
+    jest.spyOn(service as any, 'getDiskTemp').mockResolvedValue(36);
+
+    const disks = await (service as any).getDiskListWithFallback();
+    expect(disks.disks).toEqual([
+      expect.objectContaining({
+        id: 'sda',
+        mount: '/data',
+        model: 'Samsung',
+        temp: 36,
+        health: 'ok'
+      }),
+      expect.objectContaining({
+        mount: '/backup',
+        health: 'ok'
+      })
+    ]);
   });
 });
