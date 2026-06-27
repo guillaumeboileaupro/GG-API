@@ -535,4 +535,42 @@ describe('StorageService behaviors', () => {
     await expect(service.openFile(ownerId, 'local', 'blocked.txt')).rejects.toThrow('boom');
     statSpy.mockRestore();
   });
+
+  it('covers createFolderAtPath validation and existing file conflicts', async () => {
+    await expect(service.createFolderAtPath(ownerId, 'local', '')).rejects.toThrow('path is required');
+
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    await expect(service.createFolderAtPath(ownerId, 'local', 'docs/report.txt')).rejects.toThrow(
+      'A file already exists at this path'
+    );
+  });
+
+  it('covers moveItem EXDEV fallback by copying then deleting the source', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+
+    await expect(service.moveItem(ownerId, 'local', 'docs/report.txt', 'docs/moved.txt')).resolves.toEqual({
+      ok: true,
+      path: 'docs/moved.txt'
+    });
+
+    await expect(fs.readFile(join(tempRoot, ownerId, 'docs', 'moved.txt'), 'utf8')).resolves.toBe('hello');
+    await expect(fs.access(join(tempRoot, ownerId, 'docs', 'report.txt'))).rejects.toBeDefined();
+
+    renameSpy.mockRestore();
+  });
 });
