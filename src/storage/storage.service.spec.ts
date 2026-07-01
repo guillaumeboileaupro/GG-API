@@ -168,6 +168,35 @@ describe('StorageService redundancy fallback', () => {
     const opened = await service.openFile(userA, 'disk1', 'docs/report.txt');
     expect(opened.fullPath).toBe(mirrorPath);
   });
+
+  it('mirrors move and delete operations across redundancy volumes', async () => {
+    await service.createFolder(userA, 'disk1', '', 'docs');
+    await service.createFolder(userA, 'disk1', 'docs', 'nested');
+    await service.uploadFiles(userA, 'disk1', 'docs/nested', [
+      {
+        originalname: 'report.txt',
+        mimetype: 'text/plain',
+        size: 5,
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    await expect(service.moveItem(userA, 'disk1', 'docs/nested/report.txt', 'docs/report-moved.txt')).resolves.toEqual({
+      ok: true,
+      path: 'docs/report-moved.txt'
+    });
+
+    await expect(fs.readFile(join(tempRoot, 'disk1', userA, 'docs', 'report-moved.txt'), 'utf8')).resolves.toBe('hello');
+    await expect(fs.readFile(join(tempRoot, 'disk2', userA, 'docs', 'report-moved.txt'), 'utf8')).resolves.toBe('hello');
+    await expect(fs.access(join(tempRoot, 'disk2', userA, 'docs', 'nested', 'report.txt'))).rejects.toBeDefined();
+
+    await expect(service.deleteItem(userA, 'disk1', 'docs')).resolves.toEqual({
+      ok: true,
+      path: 'docs'
+    });
+    await expect(fs.access(join(tempRoot, 'disk1', userA, 'docs'))).rejects.toBeDefined();
+    await expect(fs.access(join(tempRoot, 'disk2', userA, 'docs'))).rejects.toBeDefined();
+  });
 });
 
 describe('StorageService behaviors', () => {
@@ -394,6 +423,31 @@ describe('StorageService behaviors', () => {
     });
   });
 
+  it('keeps listing stable when file stats disappear and sorts folders before files', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.createFolder(ownerId, 'local', 'docs', 'z-folder');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'b.txt',
+        size: 1,
+        buffer: Buffer.from('b')
+      } as Express.Multer.File,
+      {
+        originalname: 'a.txt',
+        size: 1,
+        buffer: Buffer.from('a')
+      } as Express.Multer.File
+    ]);
+
+    const statSpy = jest.spyOn(fs, 'stat').mockRejectedValueOnce(new Error('race'));
+
+    const items = await service.listEntries(ownerId, 'local', 'docs');
+    expect(items.map((item) => item.name)).toEqual(['z-folder', 'a.txt', 'b.txt']);
+    expect(items.find((item) => item.name === 'a.txt')?.size).toBeUndefined();
+
+    statSpy.mockRestore();
+  });
+
   it('rejects invalid open and move requests', async () => {
     await service.createFolder(ownerId, 'local', '', 'docs');
     await service.uploadFiles(ownerId, 'local', 'docs', [
@@ -470,8 +524,36 @@ describe('StorageService behaviors', () => {
       ok: true,
       path: 'docs/report.txt'
     });
+    await expect(service.deleteItem(ownerId, 'local', 'docs/report.txt')).resolves.toEqual({
+      ok: true,
+      path: 'docs/report.txt'
+    });
+    await expect(fs.access(join(tempRoot, ownerId, 'docs', 'report.txt'))).rejects.toBeDefined();
 
     await expect((service as any).removePathIfExists(ownerId, 'local', 'docs/missing.txt')).resolves.toBeUndefined();
+  });
+
+  it('covers private remove helpers for files, folders and symlinks', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+    await service.createFolder(ownerId, 'local', 'docs', 'folder');
+
+    await expect((service as any).removePathIfExists(ownerId, 'local', 'docs/report.txt')).resolves.toBeUndefined();
+    await expect(fs.access(join(tempRoot, ownerId, 'docs', 'report.txt'))).rejects.toBeDefined();
+
+    await expect((service as any).removePathIfExists(ownerId, 'local', 'docs/folder')).resolves.toBeUndefined();
+    await expect(fs.access(join(tempRoot, ownerId, 'docs', 'folder'))).rejects.toBeDefined();
+
+    const symlinkPath = join(tempRoot, ownerId, 'docs', 'linked-remove.txt');
+    await fs.symlink(join(tempRoot, ownerId, 'missing-target.txt'), symlinkPath);
+    await expect((service as any).removePathIfExists(ownerId, 'local', 'docs/linked-remove.txt')).rejects.toThrow(
+      'Symbolic links are not allowed'
+    );
   });
 
   it('covers helper fallbacks for uploads, cross-volume copy and deletion', async () => {
@@ -543,6 +625,15 @@ describe('StorageService behaviors', () => {
     jest.restoreAllMocks();
   });
 
+  it('covers defensive safe path checks and missing move endpoints', async () => {
+    jest.spyOn(service as any, 'normalizeRelativePath').mockReturnValue('../../outside');
+    expect(() => (service as any).resolveSafePath(ownerId, 'local', 'ignored')).toThrow('Invalid path');
+    jest.restoreAllMocks();
+
+    await expect(service.moveItem(ownerId, 'local', '', 'target')).rejects.toThrow('from and to are required');
+    await expect(service.moveItem(ownerId, 'local', 'source', '')).rejects.toThrow('from and to are required');
+  });
+
   it('covers ensureTarget and openFile not-found/error branches', async () => {
     await expect(service.ensureTarget(ownerId, 'local', '', 'file')).rejects.toThrow('path is required');
     await expect(service.ensureTarget(ownerId, 'local', 'missing.txt', 'file')).rejects.toThrow('Path not found');
@@ -595,6 +686,28 @@ describe('StorageService behaviors', () => {
 
     await expect(fs.readFile(join(tempRoot, ownerId, 'docs', 'moved.txt'), 'utf8')).resolves.toBe('hello');
     await expect(fs.access(join(tempRoot, ownerId, 'docs', 'report.txt'))).rejects.toBeDefined();
+
+    renameSpy.mockRestore();
+  });
+
+  it('covers moveItem EXDEV fallback for directories', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+
+    await expect(service.moveItem(ownerId, 'local', 'docs', 'docs-moved')).resolves.toEqual({
+      ok: true,
+      path: 'docs-moved'
+    });
+
+    await expect(fs.readFile(join(tempRoot, ownerId, 'docs-moved', 'report.txt'), 'utf8')).resolves.toBe('hello');
+    await expect(fs.access(join(tempRoot, ownerId, 'docs'))).rejects.toBeDefined();
 
     renameSpy.mockRestore();
   });
