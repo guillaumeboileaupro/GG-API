@@ -170,6 +170,24 @@ describe('AuthService', () => {
     expect(vaultwardenBridge.autoProvisionUser).toHaveBeenCalledWith('admin-1', 'admin');
   });
 
+  it('onModuleInit handles disabled and invalid bootstrap configuration branches', async () => {
+    appConfig.bootstrapAdminEnabled = false;
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+
+    appConfig.bootstrapAdminEnabled = true;
+    appConfig.bootstrapAdminEmail = '   ';
+    appConfig.bootstrapAdminPassword = 'super-secure-123';
+    await expect(service.onModuleInit()).rejects.toThrow('ADMIN_EMAIL and ADMIN_PASSWORD');
+
+    appConfig.bootstrapAdminEmail = 'admin@example.com';
+    appConfig.bootstrapAdminPassword = 'short';
+    await expect(service.onModuleInit()).rejects.toThrow('ADMIN_PASSWORD must be at least 12 characters');
+
+    appConfig.bootstrapAdminPassword = 'super-secure-123';
+    (usersService.findByEmail as jest.Mock).mockRejectedValueOnce(new Error('db down'));
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+  });
+
   it('register creates pending user and blocks login until admin approval', async () => {
     (usersService.findByEmail as jest.Mock).mockResolvedValue(null);
     const user = makeUser({ id: 'new-user' });
@@ -217,6 +235,16 @@ describe('AuthService', () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
+  it('register blocks existing inactive users even when password matches', async () => {
+    const existing = makeUser({ isActive: false });
+    (usersService.findByEmail as jest.Mock).mockResolvedValue(existing);
+    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+    await expect(
+      service.register({ email: existing.email, password: 'secret', displayName: 'x' })
+    ).rejects.toThrow('Account pending admin approval');
+  });
+
   it('login throws Unauthorized on invalid credentials', async () => {
     (usersService.findByEmail as jest.Mock).mockResolvedValue(null);
     await expect(service.login({ email: 'nope', password: 'x' })).rejects.toBeInstanceOf(UnauthorizedException);
@@ -258,6 +286,28 @@ describe('AuthService', () => {
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
     await expect(service.login({ email: existing.email, password: 'secret' })).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('login handles invalid MFA codes and auth failures without optional security services', async () => {
+    const noSecurityService = new AuthService(
+      usersService as unknown as UsersService,
+      jwtService as JwtService,
+      refreshModel as any,
+      sessionModel as any,
+      stateStore as any
+    );
+    const existing = makeUser({ mfaEnabled: true });
+    (usersService.findByEmail as jest.Mock).mockResolvedValue(existing);
+    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+    jest.spyOn(noSecurityService as any, 'resolveMfaSecret').mockReturnValue('SECRET123');
+    (verifyTotpCode as jest.Mock).mockReturnValue(false);
+
+    await expect(
+      noSecurityService.login({ email: existing.email, password: 'secret', otpCode: '000000' })
+    ).rejects.toThrow('Invalid MFA code');
+
+    (usersService.findByEmail as jest.Mock).mockResolvedValue(null);
+    await expect(noSecurityService.login({ email: 'bad', password: 'secret' })).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('login returns a session and records activity when credentials are valid', async () => {
@@ -353,6 +403,25 @@ describe('AuthService', () => {
     expect(enabledUser.mfaSecretEnc).toBeUndefined();
   });
 
+  it('disableMfa rejects missing and invalid stored MFA secrets', async () => {
+    const missingSecretUser = makeUser({ mfaEnabled: true });
+    const invalidSecretUser = makeUser({
+      mfaEnabled: true,
+      mfaSecretEnc: 'not-base64',
+      mfaSecretIv: 'bad-iv',
+      mfaSecretTag: 'bad-tag'
+    });
+    (usersService.findById as jest.Mock)
+      .mockResolvedValueOnce(missingSecretUser)
+      .mockResolvedValueOnce(invalidSecretUser);
+    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+    await expect(service.disableMfa('user-1', { password: 'secret', code: '123456' })).rejects.toThrow(
+      'MFA secret not configured'
+    );
+    await expect(service.disableMfa('user-1', { password: 'secret', code: '123456' })).rejects.toThrow('Invalid MFA secret');
+  });
+
   it('refresh throws Unauthorized when no stored tokens', async () => {
     (refreshModel.find as jest.Mock).mockReturnValue({ exec: () => Promise.resolve([]) });
     await expect(service.refresh('507f1f77bcf86cd799439011', 'refresh-token')).rejects.toBeInstanceOf(UnauthorizedException);
@@ -393,6 +462,25 @@ describe('AuthService', () => {
     expect(refreshModel.updateMany).toHaveBeenCalled();
     expect(sessionModel.updateMany).toHaveBeenCalled();
     expect(securityEvents.append).toHaveBeenCalled();
+  });
+
+  it('refresh handles reuse detection without optional security event service', async () => {
+    const noSecurityService = new AuthService(
+      usersService as unknown as UsersService,
+      jwtService as JwtService,
+      refreshModel as any,
+      sessionModel as any,
+      stateStore as any
+    );
+    const unmatched = { tokenHash: 'hash-a', expiresAt: new Date(Date.now() + 60_000), save: jest.fn() };
+    (refreshModel.find as jest.Mock).mockReturnValue({ exec: () => Promise.resolve([unmatched]) });
+    (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+    (refreshModel.updateMany as jest.Mock).mockReturnValue({ exec: () => Promise.resolve(undefined) });
+    (sessionModel.updateMany as jest.Mock).mockReturnValue({ exec: () => Promise.resolve(undefined) });
+
+    await expect(noSecurityService.refresh('507f1f77bcf86cd799439011', 'refresh-token')).rejects.toBeInstanceOf(
+      UnauthorizedException
+    );
   });
 
   it('refresh rejects expired refresh tokens', async () => {
@@ -515,6 +603,30 @@ describe('AuthService', () => {
     );
   });
 
+  it('requestPasswordReset can send email without smtp auth credentials', async () => {
+    const user = makeUser();
+    const sendMail = jest.fn().mockResolvedValue(undefined);
+    (usersService.findByEmail as jest.Mock).mockResolvedValue(user);
+    (nodemailer.createTransport as jest.Mock).mockReturnValue({ sendMail });
+    appConfig.smtpHost = 'smtp.example.com';
+    appConfig.smtpPort = 2525;
+    appConfig.smtpSecure = true;
+    appConfig.smtpUser = '';
+    appConfig.smtpPass = '';
+    appConfig.smtpFrom = 'noreply@example.com';
+
+    await expect(service.requestPasswordReset('user@example.com', 'email')).resolves.toEqual({
+      ok: true,
+      expiresInMinutes: appConfig.resetPasswordExpiresMinutes
+    });
+
+    expect(nodemailer.createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: undefined
+      })
+    );
+  });
+
   it('resetPassword validates code-based flow', async () => {
     const user = makeUser({
       resetCodeHash: 'bad-hash',
@@ -533,6 +645,19 @@ describe('AuthService', () => {
 
   it('resetPassword rejects missing token and code', async () => {
     await expect(service.resetPassword({ newPassword: 'NewPass123!' } as ResetPasswordDto)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('resetPassword rejects code flow when reset metadata is missing', async () => {
+    (usersService.findByEmail as jest.Mock)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(makeUser({ resetCodeHash: undefined, resetCodeExpiresAt: undefined }));
+
+    await expect(
+      service.resetPassword({ email: 'missing@example.com', code: '123456', newPassword: 'NewPass123!' } as ResetPasswordDto)
+    ).rejects.toThrow('Invalid code');
+    await expect(
+      service.resetPassword({ email: 'user@example.com', code: '123456', newPassword: 'NewPass123!' } as ResetPasswordDto)
+    ).rejects.toThrow('Invalid code');
   });
 
   it('resetPassword rejects expired token and accepts valid code flow', async () => {
