@@ -711,4 +711,31 @@ describe('StorageService behaviors', () => {
 
     renameSpy.mockRestore();
   });
+
+  it('ignores cleanup failures during cross-volume copy and upload EXDEV fallback', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const rmSpy = jest.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('ignored cleanup'));
+    await expect((service as any).copyPathAcrossVolumes(ownerId, 'local', 'docs/report.txt', 'local', 'docs/copied-cleanup.txt')).resolves.toBeUndefined();
+    await expect(fs.readFile(join(tempRoot, ownerId, 'docs', 'copied-cleanup.txt'), 'utf8')).resolves.toBe('hello');
+    rmSpy.mockRestore();
+
+    const tempUploadCrossDevice = join(tempRoot, 'temp-upload-unlink-fails.txt');
+    const crossDeviceTarget = join(tempRoot, ownerId, 'from-cross-device-unlink-fails.txt');
+    await fs.writeFile(tempUploadCrossDevice, 'copy-me', 'utf8');
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+    const unlinkSpy = jest.spyOn(fs, 'unlink').mockRejectedValueOnce(new Error('ignored unlink'));
+
+    await expect((service as any).persistUploadedFile({ path: tempUploadCrossDevice } as Express.Multer.File, crossDeviceTarget)).resolves.toBe(7);
+    await expect(fs.readFile(crossDeviceTarget, 'utf8')).resolves.toBe('copy-me');
+
+    renameSpy.mockRestore();
+    unlinkSpy.mockRestore();
+  });
 });
