@@ -126,6 +126,7 @@ describe('FilesService', () => {
 
   it('rejects missing upload payloads and invalid destination paths', async () => {
     await expect(service.upload('user-1', null as any)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.upload('user-1', makeUpload('bad\0name.txt', 'body'))).rejects.toThrow('Invalid filename');
 
     await service.createFolder('user-1', 'docs');
     await service.upload('user-1', makeUpload('note.txt', 'body'), 'docs');
@@ -228,6 +229,7 @@ describe('FilesService', () => {
 
   it('handles delete and move edge cases safely', async () => {
     await service.createFolder('user-1', 'docs');
+    await service.createFolder('user-1', 'archive');
     await service.upload('user-1', makeUpload('report.txt', 'hello'), 'docs');
 
     await expect(service.move('user-1', 'docs/report.txt', 'docs/report.txt')).resolves.toEqual({
@@ -237,6 +239,13 @@ describe('FilesService', () => {
     await expect(service.move('user-1', 'docs/missing.txt', 'docs/other.txt')).rejects.toThrow('Source path not found');
     await expect(service.deletePath('user-1', 'docs/missing.txt')).rejects.toThrow('Path not found');
     await expect(service.prepareDownload('user-1', 'docs')).rejects.toThrow('Path is not a file');
+    await expect(service.list('user-1', 'docs/missing-folder')).rejects.toThrow('Folder not found');
+
+    await expect(service.deletePath('user-1', 'archive')).resolves.toEqual({
+      ok: true,
+      path: 'archive'
+    });
+    await expect(service.list('user-1', 'archive')).rejects.toThrow('Folder not found');
   });
 
   it('rejects symbolic links for listing-sensitive operations', async () => {
@@ -267,15 +276,61 @@ describe('FilesService', () => {
     ).rejects.toThrow('busy');
     renameSpy.mockRestore();
 
+    await service.createFolder('user-1', 'docs');
+    const tempUploadPath = join(tempRoot, 'cross-device-upload.txt');
+    await fs.writeFile(tempUploadPath, 'cross-device', 'utf8');
+    const exdevRenameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+    await expect(
+      service.upload(
+        'user-1',
+        {
+          originalname: 'cross-device.txt',
+          mimetype: 'text/plain',
+          path: tempUploadPath
+        } as any,
+        'docs'
+      )
+    ).resolves.toEqual({ ok: true, path: 'docs/cross-device.txt' });
+    await expect(fs.readFile(join(tempRoot, 'user-1', 'docs', 'cross-device.txt'), 'utf8')).resolves.toBe('cross-device');
+    await expect(fs.access(tempUploadPath)).rejects.toBeDefined();
+    exdevRenameSpy.mockRestore();
+
     jest.spyOn(fs, 'access').mockResolvedValue(undefined as any);
     await expect((service as any).resolveUniqueTargetPath(tempRoot, 'file.txt')).rejects.toThrow('Unable to allocate filename');
     jest.restoreAllMocks();
 
     expect((service as any).sanitizeFilename('bad<>:"/\\\\|?*.txt')).toBe('_.txt');
+    expect(() => (service as any).sanitizeFilename('bad\0name.txt')).toThrow('Invalid filename');
     expect((service as any).sanitizeFilename('   ')).toBe('file');
+    expect(() => (service as any).normalizeRelativePath('bad\0path', true)).toThrow('Invalid path');
     expect((service as any).detectMimeType('photo.webp')).toBe('image/webp');
     expect((service as any).detectMimeType('movie.mp4')).toBe('video/mp4');
     expect((service as any).detectMimeType('unknown.bin')).toBe('application/octet-stream');
+  });
+
+  it('opens read streams and moves folders with the EXDEV fallback', async () => {
+    await service.createFolder('user-1', 'docs/nested');
+    await service.upload('user-1', makeUpload('report.txt', 'hello'), 'docs/nested');
+
+    const download = await service.prepareDownload('user-1', 'docs/nested/report.txt');
+    const stream = service.openReadStream(download.fullPath);
+    stream.destroy();
+    expect(stream.path).toBe(download.fullPath);
+
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+    await expect(service.move('user-1', 'docs', 'moved-docs')).resolves.toEqual({
+      ok: true,
+      path: 'moved-docs'
+    });
+    renameSpy.mockRestore();
+
+    await expect(service.prepareDownload('user-1', 'moved-docs/nested/report.txt')).resolves.toEqual(
+      expect.objectContaining({
+        filename: 'report.txt',
+        mimeType: 'text/plain'
+      })
+    );
+    await expect(service.list('user-1', 'docs')).rejects.toThrow('Folder not found');
   });
 
   it('rejects invalid and oversized ZIP archives and empty entry selections', async () => {
@@ -347,5 +402,64 @@ describe('FilesService', () => {
     appConfig.filesMaxUploadBytes = originalMaxUpload;
     appConfig.filesMaxZipEntries = originalMaxEntries;
     appConfig.filesMaxZipUncompressedBytes = originalMaxUncompressed;
+  });
+
+  it('covers ZIP stat and read error branches for inspect and extract', async () => {
+    const originalMaxUpload = appConfig.filesMaxUploadBytes;
+    await service.createFolder('user-1', 'archives');
+    await service.createFolder('user-1', 'archives/folder.zip');
+    await service.upload(
+      'user-1',
+      {
+        originalname: 'bundle.zip',
+        mimetype: 'application/zip',
+        buffer: Buffer.from('fake-zip')
+      } as any,
+      'archives'
+    );
+
+    await expect(service.inspectZip('user-1', 'archives/missing.zip')).rejects.toThrow('ZIP file not found');
+    await expect(service.inspectZip('user-1', 'archives/folder.zip')).rejects.toThrow('Path is not a file');
+
+    const readSpy = jest.spyOn(fs, 'readFile').mockRejectedValueOnce(new Error('gone'));
+    await expect(service.inspectZip('user-1', 'archives/bundle.zip')).rejects.toThrow('ZIP file not found');
+    readSpy.mockRestore();
+
+    await expect(service.extractZip('user-1', 'archives/missing.zip')).rejects.toThrow('ZIP file not found');
+    await expect(service.extractZip('user-1', 'archives/folder.zip')).rejects.toThrow('Path is not a file');
+
+    appConfig.filesMaxUploadBytes = 1;
+    await expect(service.extractZip('user-1', 'archives/bundle.zip')).rejects.toThrow('ZIP exceeds allowed size limit');
+    appConfig.filesMaxUploadBytes = originalMaxUpload;
+
+    const extractReadSpy = jest.spyOn(fs, 'readFile').mockRejectedValueOnce(new Error('gone'));
+    await expect(service.extractZip('user-1', 'archives/bundle.zip')).rejects.toThrow('ZIP file not found');
+    extractReadSpy.mockRestore();
+
+    jest.spyOn(service as any, 'getZipLib').mockReturnValue({
+      unzipSync: () => ({})
+    });
+    await expect(service.extractZip('user-1', 'archives/bundle.zip')).rejects.toThrow('ZIP archive is empty');
+    jest.restoreAllMocks();
+  });
+
+  it('covers final defensive path and ZIP dependency guards', () => {
+    jest.spyOn(service as any, 'normalizeRelativePath').mockReturnValue('../outside');
+    expect(() => (service as any).resolveUserPath('user-1', 'ignored')).toThrow('Invalid path');
+    jest.restoreAllMocks();
+
+    try {
+      jest.resetModules();
+      jest.doMock('fflate', () => {
+        throw new Error('missing fflate');
+      });
+      const { FilesService: IsolatedFilesService } = require('./files.service') as typeof import('./files.service');
+      const isolated = new IsolatedFilesService();
+
+      expect(() => (isolated as any).getZipLib()).toThrow('ZIP parsing dependency is unavailable on this server');
+    } finally {
+      jest.dontMock('fflate');
+      jest.resetModules();
+    }
   });
 });
