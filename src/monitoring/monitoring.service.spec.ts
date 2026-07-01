@@ -526,4 +526,43 @@ describe('MonitoringService', () => {
     ]);
     expect(result.warnings).toEqual([]);
   });
+
+  it('covers remaining system fallback helpers and non-empty command output branches', async () => {
+    expect((service as any).bytesToGb(Number.NaN)).toBe(0);
+    expect((service as any).kbToGb(Number.NaN)).toBe(0);
+    expect((service as any).cpuAverage()).toEqual({
+      idle: expect.any(Number),
+      total: expect.any(Number)
+    });
+    await expect((service as any).getLoadLabel()).resolves.toMatch(/\d+\.\d \/ \d+\.\d \/ \d+\.\d/);
+    await expect((service as any).getUptimeHours()).resolves.toEqual(expect.any(Number));
+    expect((service as any).parseNumber(42)).toBe(42);
+    expect((service as any).parseProcessLine('abc root NaN NaN NaN NaN NaN cmd')).toBeNull();
+    expect((service as any).findMountInfo({ name: 'sdd', children: [{ name: 'sdd1' }] })).toBeNull();
+
+    jest.spyOn(fs, 'readFile').mockRejectedValueOnce(new Error('netdev unavailable'));
+    await expect((service as any).readNetDev()).resolves.toBeNull();
+
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'tcp ESTAB 0 0 127.0.0.1:1 127.0.0.1:2\ntcp ESTAB 0 0 127.0.0.1:3 127.0.0.1:4\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) => cb(new Error('df map failed')))
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: JSON.stringify({ blockdevices: [] })
+        })
+      );
+
+    await expect((service as any).getActiveSessions()).resolves.toBe(2);
+    await expect((service as any).getDfMap()).resolves.toEqual({});
+    jest.spyOn(service as any, 'getDfMap').mockResolvedValue({});
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/missing']);
+    await expect((service as any).getDiskListWithFallback()).resolves.toEqual({
+      disks: [],
+      warnings: ['disk usage unavailable']
+    });
+  });
 });

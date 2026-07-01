@@ -492,6 +492,12 @@ describe('StorageService behaviors', () => {
     await expect((service as any).copyPathAcrossVolumes(ownerId, 'local', 'docs', 'local', 'docs-copy')).resolves.toBeUndefined();
     await expect(fs.access(dirTarget)).resolves.toBeUndefined();
 
+    const symlinkTarget = join(tempRoot, ownerId, 'docs', 'linked-copy.txt');
+    await fs.symlink(filePath, symlinkTarget);
+    await expect((service as any).copyPathAcrossVolumes(ownerId, 'local', 'docs/linked-copy.txt', 'local', 'docs/copied-link.txt')).rejects.toThrow(
+      'Symbolic links are not allowed'
+    );
+
     jest.spyOn(fs, 'lstat').mockResolvedValueOnce({
       isSymbolicLink: () => false,
       isDirectory: () => false,
@@ -505,6 +511,16 @@ describe('StorageService behaviors', () => {
     const tempUpload = join(tempRoot, 'temp-upload.txt');
     await fs.writeFile(tempUpload, 'from-path', 'utf8');
     await expect((service as any).persistUploadedFile({ path: tempUpload } as Express.Multer.File, join(tempRoot, ownerId, 'from-path.txt'))).resolves.toBe(9);
+
+    const tempUploadCrossDevice = join(tempRoot, 'temp-upload-cross-device.txt');
+    const crossDeviceTarget = join(tempRoot, ownerId, 'from-cross-device.txt');
+    await fs.writeFile(tempUploadCrossDevice, 'copy-me', 'utf8');
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('cross-device'), { code: 'EXDEV' }));
+    await expect((service as any).persistUploadedFile({ path: tempUploadCrossDevice } as Express.Multer.File, crossDeviceTarget)).resolves.toBe(7);
+    await expect(fs.readFile(crossDeviceTarget, 'utf8')).resolves.toBe('copy-me');
+    await expect(fs.access(tempUploadCrossDevice)).rejects.toBeDefined();
+    renameSpy.mockRestore();
+
     await expect((service as any).persistUploadedFile({} as Express.Multer.File, join(tempRoot, ownerId, 'missing.txt'))).rejects.toThrow(
       'Missing uploaded file payload'
     );
@@ -519,6 +535,7 @@ describe('StorageService behaviors', () => {
     expect(() => (service as any).normalizeIncomingUploadPath('../escape.txt')).toThrow('Invalid upload path');
     expect((service as any).normalizeRelativePath('nested\\path')).toBe('nested/path');
     expect(() => (service as any).normalizeRelativePath('/etc')).toThrow('Invalid path');
+    expect(() => (service as any).normalizeRelativePath('nested/../escape')).toThrow('Invalid path');
     expect(() => (service as any).sanitizeOwnerId('   ')).toThrow('Invalid user id');
 
     jest.spyOn(fs, 'access').mockResolvedValue(undefined as any);
@@ -550,6 +567,14 @@ describe('StorageService behaviors', () => {
     await expect(service.createFolderAtPath(ownerId, 'local', 'docs/report.txt')).rejects.toThrow(
       'A file already exists at this path'
     );
+  });
+
+  it('propagates unexpected lstat errors when removing mirror paths', async () => {
+    const lstatSpy = jest.spyOn(fs, 'lstat').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+
+    await expect((service as any).removePathIfExists(ownerId, 'local', 'docs/blocked.txt')).rejects.toThrow('denied');
+
+    lstatSpy.mockRestore();
   });
 
   it('covers moveItem EXDEV fallback by copying then deleting the source', async () => {
