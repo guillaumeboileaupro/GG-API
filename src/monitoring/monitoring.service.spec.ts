@@ -565,4 +565,63 @@ describe('MonitoringService', () => {
       warnings: ['disk usage unavailable']
     });
   });
+
+  it('covers remaining monitoring fallbacks for processes, thermal zones, memory, storage and delay', async () => {
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) =>
+      cb(new Error('ps failed'))
+    );
+    await expect(service.getProcesses()).resolves.toEqual({
+      generatedAt: expect.any(String),
+      total: 0,
+      items: []
+    });
+
+    jest.spyOn(fs, 'readdir').mockResolvedValue(['thermal_zone0'] as any);
+    jest.spyOn(fs, 'readFile').mockRejectedValue(new Error('thermal read failed'));
+    await expect((service as any).getCpuTemp()).resolves.toBeNull();
+
+    jest.spyOn(service as any, 'getCachedMemoryGb').mockResolvedValue(0.25);
+    await expect((service as any).getMemoryInfo()).resolves.toEqual({
+      usedGb: expect.any(Number),
+      totalGb: expect.any(Number),
+      cachedGb: 0.25
+    });
+
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null) => void) =>
+      cb(new Error('df failed'))
+    );
+    await expect((service as any).getStorageUsage()).resolves.toEqual({ usedGb: 0, totalGb: 0, percent: 0 });
+
+    jest.useFakeTimers();
+    try {
+      const delayed = (service as any).delay(50);
+      jest.advanceTimersByTime(50);
+      await expect(delayed).resolves.toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns null container memory on non-linux systems', async () => {
+    jest.doMock('os', () => ({
+      ...jest.requireActual('os'),
+      platform: jest.fn(() => 'darwin')
+    }));
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { MonitoringService: IsolatedMonitoringService } = await import('./monitoring.service');
+        const isolatedService = new IsolatedMonitoringService(modelMock as any);
+        jest.spyOn(isolatedService as any, 'getDockerContainerMemoryInfo').mockResolvedValue(null);
+
+        await expect((isolatedService as any).getContainerMemoryInfo()).resolves.toEqual({
+          usedMb: null,
+          limitMb: null,
+          usedPercent: null
+        });
+      });
+    } finally {
+      jest.dontMock('os');
+    }
+  });
 });
