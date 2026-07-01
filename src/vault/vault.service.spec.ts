@@ -231,6 +231,17 @@ describe('VaultService', () => {
     await expect(service.deleteEntry(USER_ID, ENTRY_ID)).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  it('deleteEntry resolves when a matching entry is deleted', async () => {
+    vaultModel.deleteOne.mockResolvedValue({ deletedCount: 1 });
+
+    await expect(service.deleteEntry(USER_ID, ENTRY_ID)).resolves.toBeUndefined();
+
+    expect(vaultModel.deleteOne).toHaveBeenCalledWith({
+      _id: expect.any(Types.ObjectId),
+      userId: expect.any(Types.ObjectId)
+    });
+  });
+
   it('getEntrySecret returns the decrypted password and rejects missing entries', async () => {
     const createdDoc = makeVaultDoc();
     vaultModel.create.mockImplementation(async (payload: AnyObj) => {
@@ -313,6 +324,62 @@ describe('VaultService', () => {
       }
     ]);
     expect(typeof result.generatedAt).toBe('string');
+  });
+
+  it('runs module migration hooks and migrates cursor entries', async () => {
+    const migrationSpy = jest.spyOn(service as any, 'migrateAllLegacyEntries').mockRejectedValueOnce(new Error('ignored'));
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+    expect(migrationSpy).toHaveBeenCalled();
+    migrationSpy.mockRestore();
+
+    const legacy = makeVaultDoc({
+      title: ' Legacy ',
+      username: ' alice ',
+      uri: ' https://example.com '
+    });
+    const modern = makeVaultDoc({
+      title: '',
+      username: '',
+      uri: ''
+    });
+    vaultModel.find.mockReturnValue({
+      cursor: () =>
+        (async function* () {
+          yield legacy;
+          yield modern;
+        })()
+    });
+
+    await (service as any).migrateAllLegacyEntries();
+
+    expect(vaultModel.find).toHaveBeenCalledWith({
+      $or: [
+        { title: { $ne: '' } },
+        { username: { $ne: '' } },
+        { uri: { $ne: '' } },
+        { titleEnc: { $exists: false } },
+        { titleIv: { $exists: false } },
+        { titleTag: { $exists: false } }
+      ]
+    });
+    expect(legacy.save).toHaveBeenCalled();
+    expect(modern.save).toHaveBeenCalled();
+  });
+
+  it('covers vault helper edge cases for optional encryption, trimming and password levels', () => {
+    expect((service as any).cleanText('x'.repeat(200), 160)).toHaveLength(160);
+    expect(service.decryptStoredOptionalValue('broken', 'broken', 'broken')).toBe('');
+
+    expect((service as any).scorePassword('')).toBe(0);
+    expect((service as any).levelFromScore(1)).toBe('weak');
+    expect((service as any).levelFromScore(2)).toBe('medium');
+    expect((service as any).levelFromScore(3)).toBe('strong');
+    expect((service as any).levelFromScore(4)).toBe('very-strong');
+
+    expect((service as any).scorePassword('abcdefghij')).toBe(1);
+    expect((service as any).scorePassword('Abcdefghij12')).toBe(2);
+    expect((service as any).scorePassword('Abcdefghij123!')).toBe(3);
+    expect((service as any).scorePassword('Abcdefghij12!xxxxxxxx')).toBe(4);
   });
 
   it('decrypt helpers and invalid ids surface expected failures', () => {
