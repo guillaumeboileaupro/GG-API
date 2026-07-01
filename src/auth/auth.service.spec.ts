@@ -188,6 +188,26 @@ describe('AuthService', () => {
     await expect(service.onModuleInit()).resolves.toBeUndefined();
   });
 
+  it('onModuleInit uses the default display name and logs non-error bootstrap failures', async () => {
+    appConfig.bootstrapAdminEnabled = true;
+    appConfig.bootstrapAdminEmail = 'admin@example.com';
+    appConfig.bootstrapAdminPassword = 'super-secure-123';
+    appConfig.bootstrapAdminDisplayName = '';
+    (usersService.findByEmail as jest.Mock).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-admin');
+
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+
+    expect(usersService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        displayName: 'Admin'
+      })
+    );
+
+    (usersService.findByEmail as jest.Mock).mockRejectedValueOnce('db down as string');
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+  });
+
   it('register creates pending user and blocks login until admin approval', async () => {
     (usersService.findByEmail as jest.Mock).mockResolvedValue(null);
     const user = makeUser({ id: 'new-user' });
@@ -420,6 +440,35 @@ describe('AuthService', () => {
       'MFA secret not configured'
     );
     await expect(service.disableMfa('user-1', { password: 'secret', code: '123456' })).rejects.toThrow('Invalid MFA secret');
+  });
+
+  it('covers auth defensive helpers and empty decrypted MFA secret', async () => {
+    (bcrypt.compare as jest.Mock).mockRejectedValueOnce(new Error('compare failed'));
+    await expect((service as any).safePasswordCompare('plain', 'hash')).resolves.toBe(false);
+
+    expect((service as any).safeEmail('')).toBe('unknown');
+    expect((service as any).safeEmail('a@example.com')).toBe('a*@example.com');
+    expect((service as any).safeIp('bad ip 127.0.0.1<script>')).toBe('bad127.0.0.1c');
+
+    await (service as any).recordAuthFailure('auth.test', 'failed', { ip: 'bad ip', userAgent: 'jest' });
+    expect(securityEvents.appendWithSpikeAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        emailMasked: '',
+        ip: 'bad'
+      }),
+      expect.any(Object)
+    );
+
+    const emptySecretCipher = (service as any).encryptMfaSecret('');
+    expect(() =>
+      (service as any).resolveMfaSecret(
+        makeUser({
+          mfaSecretEnc: emptySecretCipher.enc,
+          mfaSecretIv: emptySecretCipher.iv,
+          mfaSecretTag: emptySecretCipher.tag
+        })
+      )
+    ).toThrow('MFA secret not configured');
   });
 
   it('refresh throws Unauthorized when no stored tokens', async () => {
