@@ -531,4 +531,69 @@ describe('FilesService', () => {
       jest.resetModules();
     }
   });
+
+  it('covers remaining file helper branches directly', async () => {
+    await service.createFolder('user-1', 'docs');
+
+    const readdirSpy = jest.spyOn(fs, 'readdir').mockResolvedValueOnce([
+      {
+        name: 'ghost',
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => false
+      } as any,
+      {
+        name: 'report.txt',
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true
+      } as any,
+      {
+        name: 'archive',
+        isSymbolicLink: () => false,
+        isDirectory: () => true,
+        isFile: () => false
+      } as any
+    ]);
+    const statSpy = jest.spyOn(fs, 'stat').mockResolvedValue({
+      size: 1,
+      mtime: new Date('2024-01-01T00:00:00.000Z')
+    } as any);
+
+    const list = await service.list('user-1', 'docs');
+    expect(list.items.map((item) => item.name)).toEqual(['archive', 'report.txt']);
+    readdirSpy.mockRestore();
+    statSpy.mockRestore();
+
+    await service.upload('user-1', makeUpload('report.txt', 'hello'), 'docs');
+    const renameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    await expect(service.move('user-1', 'docs/report.txt', 'docs/renamed.txt')).rejects.toThrow('denied');
+    renameSpy.mockRestore();
+
+    await service.createFolder('user-1', 'archives');
+    await service.upload(
+      'user-1',
+      {
+        originalname: 'bundle.zip',
+        mimetype: 'application/zip',
+        buffer: Buffer.from('fake-zip')
+      } as any,
+      'archives'
+    );
+    jest.spyOn(service as any, 'getZipLib').mockReturnValue({
+      unzipSync: () => ({
+        'folder/': new Uint8Array(),
+        'folder/report.txt': new Uint8Array(Buffer.from('hello'))
+      })
+    });
+    await expect(service.extractZip('user-1', 'archives/bundle.zip', 'unzipped')).resolves.toEqual({
+      ok: true,
+      destinationPath: 'unzipped',
+      extracted: 1
+    });
+
+    expect((service as any).sanitizeFilename(undefined)).toBe('file');
+    expect((service as any).normalizeZipEntryPath(undefined)).toBe('');
+    expect(() => (service as any).assertZipArchiveLimits({ 'folder/': new Uint8Array(), 'file.txt': new Uint8Array([1]) })).not.toThrow();
+  });
 });

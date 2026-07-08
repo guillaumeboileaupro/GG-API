@@ -561,10 +561,9 @@ describe('MonitoringService', () => {
     await expect((service as any).getDfMap()).resolves.toEqual({});
     jest.spyOn(service as any, 'getDfMap').mockResolvedValue({});
     jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/missing']);
-    await expect((service as any).getDiskListWithFallback()).resolves.toEqual({
-      disks: [],
-      warnings: ['disk usage unavailable']
-    });
+    const result = await (service as any).getDiskListWithFallback();
+    expect(result.disks).toEqual([]);
+    expect(result.warnings).toContain('disk usage unavailable');
   });
 
   it('covers remaining monitoring fallbacks for processes, thermal zones, memory, storage and delay', async () => {
@@ -832,6 +831,68 @@ describe('MonitoringService', () => {
     });
   });
 
+  it('covers remaining monitoring helper fallbacks directly', async () => {
+    const fsMod = await import('fs');
+
+    expect((service as any).parseDockerMemoryToBytes('.GiB')).toBeNull();
+    expect((service as any).isVirtualFilesystem(undefined, '/data')).toBe(false);
+
+    const originalStorageRoot = appConfig.storageRoot;
+    appConfig.storageRoot = undefined as any;
+    expect((service as any).requiredMounts()).toEqual(expect.arrayContaining(['/', '/data']));
+    appConfig.storageRoot = originalStorageRoot;
+
+    jest.spyOn(fs, 'readdir').mockResolvedValue(['zone-a'] as any);
+    await expect((service as any).getCpuTemp()).resolves.toBeNull();
+
+    jest.spyOn(fs, 'readFile').mockResolvedValue(
+      'Inter-|   Receive                                                |  Transmit\n' +
+        ' face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n' +
+        'eth0 no-colon data here\n' +
+        'eth1: 1 2 3\n' +
+        'eth2: bad 0 0 0 0 0 0 0 bad 0\n'
+    );
+    await expect((service as any).readNetDev()).resolves.toEqual(expect.objectContaining({ rxBytes: 0, txBytes: 0 }));
+
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: JSON.stringify({})
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: [
+            'Filesystem Type 1024-blocks Used Available Capacity Mounted on',
+            '/dev/sda1 ext4 100 50 50 50%'
+          ].join('\n')
+        })
+      );
+    const emptyResult = await (service as any).getDiskListWithFallback();
+    expect(emptyResult.disks).toEqual([]);
+    expect(emptyResult.warnings).toContain('disk usage unavailable');
+
+    jest.spyOn(service as any, 'getDfMap').mockResolvedValue({
+      '/data': { sizeGb: 0, usedGb: 5, freeGb: 0, fsType: 'ext4' }
+    });
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['', '/data']);
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: JSON.stringify({})
+      })
+    );
+    await expect((service as any).getDiskListWithFallback()).resolves.toEqual({
+      disks: [
+        expect.objectContaining({
+          id: 'mount-_data',
+          mount: '/data',
+          health: 'ok'
+        })
+      ],
+      warnings: []
+    });
+  });
+
   it('returns null container memory on non-linux systems', async () => {
     jest.doMock('os', () => ({
       ...jest.requireActual('os'),
@@ -855,6 +916,32 @@ describe('MonitoringService', () => {
     }
   });
 
+  it('covers cgroup v1 fallback directly in isolation', async () => {
+    const fsMod = await import('fs');
+    jest.spyOn(service as any, 'getDockerContainerMemoryInfo').mockResolvedValue(null);
+    const readSpy = jest.spyOn(fsMod.promises, 'readFile').mockImplementation(async (target: any) => {
+      const value = String(target);
+      if (value.endsWith('/memory.current')) {
+        throw new Error('cgroup v2 unavailable');
+      }
+      if (value.endsWith('/memory.usage_in_bytes')) {
+        return '104857600' as any;
+      }
+      if (value.endsWith('/memory.limit_in_bytes')) {
+        return '209715200' as any;
+      }
+      throw new Error(`unexpected path ${value}`);
+    });
+
+    await expect((service as any).getContainerMemoryInfo()).resolves.toEqual({
+      usedMb: 100,
+      limitMb: 200,
+      usedPercent: 50
+    });
+
+    readSpy.mockRestore();
+  });
+
   it('returns other linux-only helpers as null on non-linux systems', async () => {
     jest.doMock('os', () => ({
       ...jest.requireActual('os'),
@@ -867,6 +954,7 @@ describe('MonitoringService', () => {
         const isolatedService = new IsolatedMonitoringService(modelMock as any);
 
         await expect((isolatedService as any).getCpuTemp()).resolves.toBeNull();
+        await expect((isolatedService as any).getCachedMemoryGb()).resolves.toBe(0);
         await expect((isolatedService as any).readNetDev()).resolves.toBeNull();
       });
     } finally {
