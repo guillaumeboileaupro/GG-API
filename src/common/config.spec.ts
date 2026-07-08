@@ -71,6 +71,16 @@ describe("appConfig", () => {
     expect(appConfig.mongoUri).toBe("mongodb://user:pa%20ss@mongo:27017/personal_cloud");
   });
 
+  it("sanitizes malformed mongo credentials without crashing", () => {
+    const { appConfig } = loadConfig({
+      NODE_ENV: "local",
+      ENFORCE_AUTH_SECRETS: "false",
+      MONGO_URI: "mongodb://us%ZZer:pa ss@mongo:27017/personal_cloud"
+    });
+
+    expect(appConfig.mongoUri).toBe("mongodb://us%25ZZer:pa%20ss@mongo:27017/personal_cloud");
+  });
+
   it("builds CORS origins from frontend and app public URLs when none are provided", () => {
     const { appConfig } = loadConfig({
       NODE_ENV: "local",
@@ -136,5 +146,100 @@ describe("appConfig", () => {
         })
       )
     ).toThrow(/GOOGLE_TOKEN_ENCRYPTION_SALT is required in production when Google OAuth is enabled/);
+  });
+
+  it.each([
+    [
+      "empty frontend base URL",
+      { FRONTEND_BASE_URL: "" },
+      /FRONTEND_BASE_URL is required in production/
+    ],
+    [
+      "insecure app public URL",
+      { APP_PUBLIC_URL: "http://app.example.com" },
+      /APP_PUBLIC_URL must use https in production/
+    ],
+    [
+      "insecure API base URL",
+      { BASE_URL: "http://api.example.com" },
+      /BASE_URL must use https in production/
+    ],
+    [
+      "loopback frontend base URL",
+      { FRONTEND_BASE_URL: "https://localhost:4200" },
+      /FRONTEND_BASE_URL must not point to localhost\/loopback in production/
+    ],
+    [
+      "loopback CORS origin",
+      { CORS_ALLOWED_ORIGINS: "https://app.example.com https://localhost:4200" },
+      /CORS origins must not include localhost\/loopback in production/
+    ],
+    [
+      "non-https CORS origin",
+      { CORS_ALLOWED_ORIGINS: "https://app.example.com http://admin.example.com" },
+      /CORS origins must use https in production/
+    ],
+    [
+      "disabled force https",
+      { FORCE_HTTPS: "false" },
+      /FORCE_HTTPS must be true in production/
+    ],
+    [
+      "disabled security headers",
+      { ENABLE_SECURITY_HEADERS: "false" },
+      /ENABLE_SECURITY_HEADERS must be true in production/
+    ],
+    [
+      "disabled csrf protection",
+      { ENABLE_CSRF_PROTECTION: "false" },
+      /ENABLE_CSRF_PROTECTION must be true in production/
+    ],
+    [
+      "disabled strict origin check",
+      { STRICT_ORIGIN_CHECK: "false" },
+      /STRICT_ORIGIN_CHECK must be true in production/
+    ],
+    [
+      "disabled admin MFA",
+      { REQUIRE_ADMIN_MFA: "false" },
+      /REQUIRE_ADMIN_MFA must be true in production/
+    ],
+    [
+      "disabled trust proxy",
+      { TRUST_PROXY: "false" },
+      /TRUST_PROXY must be true in production/
+    ],
+    [
+      "debug reset code enabled",
+      { RESET_DEBUG_RETURN_CODE: "true" },
+      /RESET_DEBUG_RETURN_CODE must be false in production/
+    ],
+    [
+      "mongo URI without credentials",
+      { MONGO_URI: "mongodb://mongo:27017/personal_cloud" },
+      /MONGO_URI must include username\/password credentials in production/
+    ],
+    [
+      "placeholder Google token salt",
+      {
+        GOOGLE_CLIENT_ID: "google-client-id",
+        GOOGLE_CLIENT_SECRET: "google-client-secret",
+        GOOGLE_TOKEN_ENCRYPTION_SALT: "change_me_change_me_change_me_change"
+      },
+      /GOOGLE_TOKEN_ENCRYPTION_SALT must be 32\+ non-placeholder chars in production/
+    ],
+    [
+      "non-https Google redirect URIs",
+      {
+        GOOGLE_CLIENT_ID: "google-client-id",
+        GOOGLE_CLIENT_SECRET: "google-client-secret",
+        GOOGLE_TOKEN_ENCRYPTION_SALT: strongSecret,
+        GOOGLE_REDIRECT_URI: "https://accounts.example.com/auth/google/callback",
+        GOOGLE_CONTACTS_REDIRECT_URI: "http://contacts.example.com/contacts/google/callback"
+      },
+      /Google OAuth redirect URIs must use https in production/
+    ]
+  ])("rejects %s in production", (_label, overrides, expectedError) => {
+    expect(() => loadConfig(buildValidProdEnv(overrides))).toThrow(expectedError);
   });
 });
