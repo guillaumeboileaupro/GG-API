@@ -97,6 +97,25 @@ describe('VaultwardenBridgeService', () => {
     });
   });
 
+  it('getStatusForUser falls back to a never state when sync metadata is absent', async () => {
+    const user = makeUser({ vaultwardenSync: undefined });
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.countDocuments.mockReturnValue({ exec: () => Promise.resolve(0) });
+
+    const result = await service.getStatusForUser(USER_ID);
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        provisioned: false,
+        provisionStatus: 'never',
+        lastProvisionAttemptAt: undefined,
+        lastProvisionedAt: undefined,
+        lastSyncPreparedAt: undefined,
+        pendingInternalEntries: 0
+      })
+    );
+  });
+
   it('ensureProvisionedForUser marks the user disabled when sync is turned off', async () => {
     appConfig.vaultwardenSyncEnabled = false;
     appConfig.vaultwardenSyncAutoProvision = false;
@@ -127,6 +146,21 @@ describe('VaultwardenBridgeService', () => {
     jest.spyOn(service, 'ensureProvisionedForUser').mockRejectedValueOnce(new Error('network down'));
 
     await expect(service.autoProvisionUser(USER_ID, 'register')).resolves.toBeUndefined();
+  });
+
+  it('normalizes constructor config and logs non-Error auto-provision failures', async () => {
+    appConfig.vaultwardenBaseUrl = ' http://vaultwarden/// ';
+    appConfig.vaultwardenSyncTimeoutMs = Number.NaN as any;
+    service = createService();
+
+    expect((service as any).baseUrl).toBe('http://vaultwarden');
+    expect((service as any).timeoutMs).toBe(8000);
+
+    const warnSpy = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(service, 'ensureProvisionedForUser').mockRejectedValueOnce('offline as string');
+
+    await expect(service.autoProvisionUser(USER_ID, 'login')).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('offline as string'));
   });
 
   it('ensureProvisionedForUser rejects users without email', async () => {
@@ -214,6 +248,43 @@ describe('VaultwardenBridgeService', () => {
     expect(sort).toHaveBeenCalledWith({ updatedAt: -1 });
   });
 
+  it('prepareVaultwardenSyncCsv supports all mode and falls back to generated titles', async () => {
+    const user = makeUser({
+      vaultwardenSync: {
+        provisioned: true,
+        provisionStatus: 'success'
+      }
+    });
+    const entryId = '507f1f77bcf86cd799439099';
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.find.mockReturnValue({
+      sort: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue([
+          {
+            _id: new Types.ObjectId(entryId),
+            title: '   ',
+            username: '',
+            uri: '',
+            titleEnc: 'enc-title',
+            titleIv: 'iv-title',
+            titleTag: 'tag-title'
+          }
+        ])
+      })
+    });
+    vaultService.decryptStoredValue.mockReturnValue('');
+    vaultService.getEntrySecret.mockResolvedValue({ id: entryId, password: '' });
+
+    const result = await service.prepareVaultwardenSyncCsv(USER_ID, 'all');
+
+    expect(vaultEntryModel.find).toHaveBeenCalledWith({
+      userId: expect.any(Types.ObjectId)
+    });
+    expect(result.mode).toBe('all');
+    expect(result.csv).toContain('"Entry 507f1f77"');
+    expect(result.csv).toContain('"gg-project-internal"');
+  });
+
   it('syncNowForUser applies pull CSV then prepares a filtered export', async () => {
     const user = makeUser({
       vaultwardenSync: { provisioned: true, provisionStatus: 'success' }
@@ -261,6 +332,35 @@ describe('VaultwardenBridgeService', () => {
     });
     expect(result.prepared.filename).toBe('sync.csv');
     expect(result.pull?.imported).toBe(1);
+  });
+
+  it('syncNowForUser forwards all mode without a pull payload', async () => {
+    jest.spyOn(service, 'ensureProvisionedForUser').mockResolvedValue({
+      enabled: true,
+      autoProvisionEnabled: true,
+      baseUrl: 'http://vaultwarden',
+      userEmail: 'user@example.com',
+      provisioned: true,
+      provisionStatus: 'success',
+      lastProvisionMessage: 'ok',
+      pendingInternalEntries: 0
+    } as any);
+    jest.spyOn(service as any, 'prepareVaultwardenSyncCsv').mockResolvedValue({
+      filename: 'all.csv',
+      csv: 'csv',
+      count: 0,
+      mode: 'all',
+      preparedAt: '2024-01-01T00:00:00.000Z'
+    });
+    jest.spyOn(service, 'getStatusForUser').mockResolvedValue({ enabled: true } as any);
+
+    const result = await service.syncNowForUser(USER_ID, { mode: 'all' });
+
+    expect((service as any).prepareVaultwardenSyncCsv).toHaveBeenCalledWith(USER_ID, 'all', {
+      excludeEntryIds: []
+    });
+    expect(result.pull).toBeUndefined();
+    expect(result.prepared.mode).toBe('all');
   });
 
   it('syncNowForUser rejects disabled and failed provisioning states', async () => {
@@ -505,6 +605,13 @@ describe('VaultwardenBridgeService', () => {
       message: 'Vaultwarden invite request failed: offline'
     });
 
+    fetchMock.mockRejectedValueOnce('offline as string');
+    await expect((service as any).inviteVaultwardenUser('user@example.com')).resolves.toMatchObject({
+      ok: false,
+      statusCode: 0,
+      message: 'Vaultwarden invite request failed: offline as string'
+    });
+
     appConfig.vaultwardenBaseUrl = '   ';
     service = createService();
     await expect((service as any).inviteVaultwardenUser('user@example.com')).resolves.toMatchObject({
@@ -514,6 +621,36 @@ describe('VaultwardenBridgeService', () => {
     });
 
     (global as any).fetch = originalFetch;
+  });
+
+  it('preserves the previous provisioned timestamp on provisioning failures', async () => {
+    const previousProvisionedAt = new Date('2024-01-10T00:00:00.000Z');
+    const user = makeUser({
+      vaultwardenSync: {
+        provisioned: false,
+        provisionStatus: 'error',
+        lastProvisionedAt: previousProvisionedAt
+      }
+    });
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.countDocuments.mockReturnValue({ exec: () => Promise.resolve(2) });
+    jest.spyOn(service as any, 'inviteVaultwardenUser').mockResolvedValue({
+      ok: false,
+      alreadyExists: false,
+      statusCode: 503,
+      message: 'service unavailable'
+    });
+
+    const result = await service.ensureProvisionedForUser(USER_ID);
+
+    expect(result.provisioned).toBe(false);
+    expect(result.provisionStatus).toBe('error');
+    expect(result.lastProvisionedAt).toBe(previousProvisionedAt.toISOString());
+    expect(securityEvents.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'vaultwarden_user_provision_failed'
+      })
+    );
   });
 
   it('covers private display and formatting helpers', () => {

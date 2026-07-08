@@ -125,6 +125,15 @@ describe('StorageController', () => {
     ).resolves.toEqual({ ok: true, uploaded: [{ path: 'docs/file.txt' }] });
   });
 
+  it('uploads to the volume root when the target path is omitted', async () => {
+    storageService.uploadFiles.mockResolvedValue([{ path: 'file.txt' }]);
+
+    await expect(
+      controller.upload(user, [{ originalname: 'file.txt' }] as any, { diskId: 'disk1' } as any)
+    ).resolves.toEqual({ ok: true, uploaded: [{ path: 'file.txt' }] });
+    expect(storageService.uploadFiles).toHaveBeenLastCalledWith('u1', 'disk1', '', [{ originalname: 'file.txt' }]);
+  });
+
   it('validates delete, move and ensure-target inputs', async () => {
     storageService.deleteItem.mockResolvedValue({ ok: true });
     storageService.moveItem.mockResolvedValue({ ok: true });
@@ -196,6 +205,22 @@ describe('StorageController', () => {
     expect(res.setHeader).toHaveBeenCalledWith(
       'Content-Disposition',
       expect.stringContaining('filename="_"')
+    );
+  });
+
+  it('falls back to download names when the streamed filename is empty', async () => {
+    storageService.openFile.mockResolvedValue({
+      fullPath: '/tmp/demo.txt',
+      filename: '',
+      mimeType: 'text/plain'
+    });
+    const res = { setHeader: jest.fn() } as any;
+
+    await controller.download(user, 'disk1', '', 'docs/demo.txt', res);
+
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Disposition',
+      expect.stringContaining('filename="download"')
     );
   });
 });
