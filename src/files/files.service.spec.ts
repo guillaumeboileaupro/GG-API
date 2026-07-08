@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { appConfig } from '../common/config';
 import { FilesService } from './files.service';
 
@@ -72,6 +72,17 @@ describe('FilesService', () => {
 
     expect(user1List.items.map((item) => item.name)).toEqual(['one.txt']);
     expect(user2List.items.map((item) => item.name)).toEqual(['two.txt']);
+  });
+
+  it('lists folders before files and covers folder item typing', async () => {
+    await service.createFolder('user-1', 'docs');
+    await service.upload('user-1', makeUpload('root.txt', 'root'));
+
+    const rootList = await service.list('user-1');
+
+    expect(rootList.items.map((item) => item.name)).toEqual(['docs', 'root.txt']);
+    expect(rootList.items[0]).toMatchObject({ type: 'folder', path: 'docs' });
+    expect(rootList.items[1]).toMatchObject({ type: 'file', path: 'root.txt' });
   });
 
   it('supports disk-backed upload payloads from multer temp files', async () => {
@@ -303,9 +314,67 @@ describe('FilesService', () => {
     expect(() => (service as any).sanitizeFilename('bad\0name.txt')).toThrow('Invalid filename');
     expect((service as any).sanitizeFilename('   ')).toBe('file');
     expect(() => (service as any).normalizeRelativePath('bad\0path', true)).toThrow('Invalid path');
+    expect((service as any).normalizeRelativePath(undefined, true)).toBe('');
+    expect((service as any).sanitizeUserId(' user:1 ')).toBe('user_1');
+    expect((service as any).resolveUniqueTargetPath(tempRoot, 'filename')).resolves.toBe(join(tempRoot, 'filename'));
+    expect((service as any).detectMimeType('photo.jpg')).toBe('image/jpeg');
+    expect((service as any).detectMimeType('graphic.png')).toBe('image/png');
+    expect((service as any).detectMimeType('anim.gif')).toBe('image/gif');
     expect((service as any).detectMimeType('photo.webp')).toBe('image/webp');
+    expect((service as any).detectMimeType('document.pdf')).toBe('application/pdf');
+    expect((service as any).detectMimeType('sheet.csv')).toBe('text/csv');
+    expect((service as any).detectMimeType('data.json')).toBe('application/json');
+    expect((service as any).detectMimeType('archive.zip')).toBe('application/zip');
     expect((service as any).detectMimeType('movie.mp4')).toBe('video/mp4');
     expect((service as any).detectMimeType('unknown.bin')).toBe('application/octet-stream');
+  });
+
+  it('rebuilds constructor defaults and extracts ZIPs without an explicit selection', async () => {
+    const previousStorageRoot = appConfig.storageRoot;
+    const previousAllowedMimeTypes = appConfig.filesAllowedMimeTypes;
+    const previousZipMaxEntries = appConfig.filesMaxZipEntries;
+    const previousZipMaxUncompressedBytes = appConfig.filesMaxZipUncompressedBytes;
+
+    appConfig.storageRoot = undefined as any;
+    appConfig.filesAllowedMimeTypes = undefined as any;
+    appConfig.filesMaxZipEntries = undefined as any;
+    appConfig.filesMaxZipUncompressedBytes = undefined as any;
+
+    const fallbackService = new FilesService() as any;
+
+    expect(fallbackService.storageRoot).toBe(resolve('/data'));
+    expect(Array.from(fallbackService.allowedMimeTypes)).toEqual([]);
+    expect(fallbackService.zipMaxEntries).toBe(4000);
+    expect(fallbackService.zipMaxUncompressedBytes).toBe(524288000);
+
+    appConfig.storageRoot = previousStorageRoot;
+    appConfig.filesAllowedMimeTypes = previousAllowedMimeTypes;
+    appConfig.filesMaxZipEntries = previousZipMaxEntries;
+    appConfig.filesMaxZipUncompressedBytes = previousZipMaxUncompressedBytes;
+
+    const { zipSync } = require('fflate') as {
+      zipSync: (entries: Record<string, Uint8Array>) => Uint8Array;
+    };
+    await service.createFolder('user-1', 'archives');
+    const archive = zipSync({
+      'docs/hello.txt': new Uint8Array(Buffer.from('hello')),
+      'docs/nested/data.json': new Uint8Array(Buffer.from('{"ok":true}'))
+    });
+
+    await service.upload(
+      'user-1',
+      {
+        originalname: 'bundle-all.zip',
+        mimetype: 'application/zip',
+        buffer: Buffer.from(archive)
+      } as any,
+      'archives'
+    );
+
+    const extracted = await service.extractZip('user-1', 'archives/bundle-all.zip', 'unzipped-all');
+    expect(extracted).toEqual({ ok: true, destinationPath: 'unzipped-all', extracted: 2 });
+    await expect(service.prepareDownload('user-1', 'unzipped-all/docs/hello.txt')).resolves.toBeDefined();
+    await expect(service.prepareDownload('user-1', 'unzipped-all/docs/nested/data.json')).resolves.toBeDefined();
   });
 
   it('opens read streams and moves folders with the EXDEV fallback', async () => {
