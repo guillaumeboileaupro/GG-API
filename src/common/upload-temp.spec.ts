@@ -29,4 +29,14 @@ describe('upload temp cleanup', () => {
     await expect(fs.access(one)).rejects.toBeDefined();
     await expect(fs.access(two)).rejects.toBeDefined();
   });
+
+  it('ignores empty inputs and rm failures', async () => {
+    const rmSpy = jest.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('busy'));
+
+    await expect(cleanupUploadedTempFile({ path: '/tmp/missing-file' } as Express.Multer.File)).resolves.toBeUndefined();
+    await expect(cleanupUploadedTempFile(undefined)).resolves.toBeUndefined();
+    await expect(cleanupUploadedTempFiles(null)).resolves.toBeUndefined();
+
+    expect(rmSpy).toHaveBeenCalledWith('/tmp/missing-file', { force: true });
+  });
 });
