@@ -731,4 +731,31 @@ describe('MonitoringService', () => {
       jest.dontMock('os');
     }
   });
+
+  it('covers cgroup v1 fallback, empty container pattern and a missing second network sample', async () => {
+    const originalPattern = process.env.MONITORING_DOCKER_CONTAINER;
+    process.env.MONITORING_DOCKER_CONTAINER = '   ';
+    await expect((service as any).getDockerContainerMemoryInfo()).resolves.toBeNull();
+    process.env.MONITORING_DOCKER_CONTAINER = originalPattern;
+
+    jest.spyOn(service as any, 'getDockerContainerMemoryInfo').mockResolvedValue(null);
+    const fsReadSpy = jest.spyOn(fs, 'readFile')
+      .mockRejectedValueOnce(new Error('cgroup v2 unavailable'))
+      .mockResolvedValueOnce('104857600')
+      .mockResolvedValueOnce('209715200');
+
+    await expect((service as any).getContainerMemoryInfo()).resolves.toEqual({
+      usedMb: 100,
+      limitMb: 200,
+      usedPercent: 50
+    });
+    fsReadSpy.mockRestore();
+
+    jest.spyOn(service as any, 'readNetDev')
+      .mockResolvedValueOnce({ rxBytes: 1000, txBytes: 500, ts: 1000 })
+      .mockResolvedValueOnce(null);
+    jest.spyOn(service as any, 'delay').mockResolvedValue(undefined);
+
+    await expect((service as any).getNetworkSpeed()).resolves.toEqual({ downloadMbps: 0, uploadMbps: 0 });
+  });
 });
