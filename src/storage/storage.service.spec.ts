@@ -423,6 +423,59 @@ describe('StorageService behaviors', () => {
     });
   });
 
+  it('keeps non-default volume filters as plain volume ids', async () => {
+    const previousStorageVolumes = process.env.STORAGE_VOLUMES;
+    process.env.STORAGE_VOLUMES = JSON.stringify([
+      {
+        id: 'local',
+        label: 'Local',
+        mountPath: join(tempRoot, 'primary'),
+        isDefault: true,
+        storageType: 'local'
+      },
+      {
+        id: 'mirror',
+        label: 'Mirror',
+        mountPath: join(tempRoot, 'mirror'),
+        isDefault: false,
+        storageType: 'local'
+      }
+    ]);
+    resetStorageVolumesCache();
+
+    service = new StorageService(fileModel, photoModel as any);
+    await service.createFolder(ownerId, 'mirror', '', 'docs');
+    await service.uploadFiles(ownerId, 'mirror', 'docs', [
+      {
+        originalname: 'report.txt',
+        size: 5,
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    fileModel.find.mockReturnValueOnce(query([]));
+    photoModel.find.mockReturnValueOnce(query([]));
+
+    await service.listEntries(ownerId, 'mirror', 'docs');
+    expect(fileModel.find).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        volumeId: 'mirror'
+      })
+    );
+
+    fileModel.findOne.mockReturnValueOnce(query(null));
+    await service.ensureTarget(ownerId, 'mirror', 'docs/report.txt', 'file');
+    expect(fileModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        volumeId: 'mirror'
+      })
+    );
+
+    process.env.STORAGE_VOLUMES = previousStorageVolumes;
+    resetStorageVolumesCache();
+    service = new StorageService(fileModel, photoModel as any);
+  });
+
   it('keeps listing stable when file stats disappear and sorts folders before files', async () => {
     await service.createFolder(ownerId, 'local', '', 'docs');
     await service.createFolder(ownerId, 'local', 'docs', 'z-folder');
@@ -609,20 +662,58 @@ describe('StorageService behaviors', () => {
   });
 
   it('covers mime/path/name helpers and allocation exhaustion', async () => {
+    expect((service as any).normalizeRelativePath(null)).toBe('');
+    expect(() => (service as any).sanitizeOwnerId(null)).toThrow('Invalid user id');
+    expect((service as any).toOwnerStorageKey(' user:1 ', '')).toBe('user_1');
     expect((service as any).guessMimeType('image.heic')).toBe('image/heif');
+    expect((service as any).guessMimeType('image.jpg')).toBe('image/jpeg');
+    expect((service as any).guessMimeType('image.png')).toBe('image/png');
+    expect((service as any).guessMimeType('image.gif')).toBe('image/gif');
+    expect((service as any).guessMimeType('image.bmp')).toBe('image/bmp');
+    expect((service as any).guessMimeType('image.tiff')).toBe('image/tiff');
     expect((service as any).guessMimeType('image.avif')).toBe('image/avif');
+    expect((service as any).guessMimeType('document.pdf')).toBe('application/pdf');
+    expect((service as any).guessMimeType('notes.md')).toBe('text/markdown');
+    expect((service as any).guessMimeType('table.csv')).toBe('text/csv');
+    expect((service as any).guessMimeType('data.json')).toBe('application/json');
+    expect((service as any).guessMimeType('movie.mp4')).toBe('video/mp4');
     expect((service as any).guessMimeType('track.mp3')).toBe('audio/mpeg');
     expect((service as any).normalizeIncomingUploadPath('')).toBe('file');
+    expect((service as any).normalizeIncomingUploadPath(undefined)).toBe('file');
     expect((service as any).normalizeIncomingUploadPath('nested\\report.txt')).toBe('nested/report.txt');
     expect(() => (service as any).normalizeIncomingUploadPath('../escape.txt')).toThrow('Invalid upload path');
     expect((service as any).normalizeRelativePath('nested\\path')).toBe('nested/path');
     expect(() => (service as any).normalizeRelativePath('/etc')).toThrow('Invalid path');
     expect(() => (service as any).normalizeRelativePath('nested/../escape')).toThrow('Invalid path');
     expect(() => (service as any).sanitizeOwnerId('   ')).toThrow('Invalid user id');
+    expect(() => (service as any).sanitizeEntryName('')).toThrow('Invalid name');
+    await expect((service as any).resolveUniqueTargetPath(tempRoot, 'report')).resolves.toBe(join(tempRoot, 'report'));
 
     jest.spyOn(fs, 'access').mockResolvedValue(undefined as any);
     await expect((service as any).resolveUniqueTargetPath(tempRoot, 'report.txt')).rejects.toThrow('Unable to allocate filename');
     jest.restoreAllMocks();
+  });
+
+  it('propagates non-EXDEV rename errors during storage moves and uploads', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+    await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        originalname: 'report.txt',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+
+    const moveRenameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    await expect(service.moveItem(ownerId, 'local', 'docs/report.txt', 'docs/renamed.txt')).rejects.toThrow('denied');
+    moveRenameSpy.mockRestore();
+
+    const tempUpload = join(tempRoot, 'temp-upload-denied.txt');
+    await fs.writeFile(tempUpload, 'payload', 'utf8');
+    const uploadRenameSpy = jest.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    await expect(
+      (service as any).persistUploadedFile({ path: tempUpload } as Express.Multer.File, join(tempRoot, ownerId, 'denied.txt'))
+    ).rejects.toThrow('denied');
+    uploadRenameSpy.mockRestore();
   });
 
   it('covers defensive safe path checks and missing move endpoints', async () => {
