@@ -602,6 +602,113 @@ describe('MonitoringService', () => {
     }
   });
 
+  it('handles missing ping stats and zero-sized disks without inflating percentages', async () => {
+    jest.spyOn(service as any, 'getCpuUsage').mockResolvedValue(0);
+    jest.spyOn(service as any, 'getCpuTemp').mockResolvedValue(null);
+    jest.spyOn(service as any, 'getLoadLabel').mockResolvedValue('0.0 / 0.0 / 0.0');
+    jest.spyOn(service as any, 'getMemoryInfo').mockResolvedValue({ usedGb: 0, totalGb: 0, cachedGb: 0 });
+    jest.spyOn(service as any, 'getContainerMemoryInfo').mockResolvedValue({ usedMb: null, limitMb: null, usedPercent: null });
+    jest.spyOn(service as any, 'getUptimeHours').mockResolvedValue(0);
+    jest.spyOn(service as any, 'getPingStats').mockResolvedValue(null);
+    jest.spyOn(service as any, 'getNetworkSpeed').mockResolvedValue({ downloadMbps: 0, uploadMbps: 0 });
+    jest.spyOn(service as any, 'getActiveSessions').mockResolvedValue(0);
+    jest.spyOn(service as any, 'getStorageUsage').mockResolvedValue({ usedGb: 0, totalGb: 0, percent: 0 });
+    jest.spyOn(service as any, 'getDiskListWithFallback').mockResolvedValue({
+      disks: [
+        {
+          id: 'disk-zero',
+          name: 'Disk Zero',
+          model: '',
+          serial: '',
+          mount: '/data',
+          fs: 'ext4',
+          sizeGb: 0,
+          usedGb: 5,
+          temp: null,
+          health: 'warning'
+        }
+      ],
+      warnings: []
+    });
+    jest.spyOn(service as any, 'getPorts').mockResolvedValue([]);
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/data']);
+
+    const summary = await service.getSummary();
+    const disks = await service.getDisks();
+    const network = await service.getNetwork();
+
+    expect(summary.connection).toEqual(
+      expect.objectContaining({
+        status: 'offline',
+        pingMs: null,
+        jitterMs: null,
+        availability: 0
+      })
+    );
+    expect(disks.items[0]).toEqual(expect.objectContaining({ percent: 0 }));
+    expect(disks.volumes[0]).toEqual(expect.objectContaining({ usedPercent: 0 }));
+    expect(network).toEqual(
+      expect.objectContaining({
+        pingMs: null,
+        jitterMs: null,
+        loss: null,
+        status: 'offline'
+      })
+    );
+  });
+
+  it('parses degraded filesystem rows and helper fallbacks defensively', async () => {
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: [
+          'Filesystem Type 1024-blocks Used Available Capacity Mounted on',
+          'short row',
+          '/dev/sda1 ext4 bad bad bad x /data'
+        ].join('\n')
+      })
+    );
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/data']);
+
+    const filesystems = await service.getFilesystems();
+
+    expect(filesystems.items).toEqual([
+      {
+        device: '/dev/sda1',
+        mount: '/data',
+        fsType: 'ext4',
+        totalGb: 0,
+        usedGb: 0,
+        freeGb: 0,
+        usedPercent: 0
+      }
+    ]);
+    expect(filesystems.specialMounts).toEqual(['/data']);
+
+    expect((service as any).toTrend(5, [])).toEqual({ current: 5, peak: 5, data: [] });
+    const history: number[] = [];
+    (service as any).pushHistory(history, Number.NaN, 2);
+    expect(history).toEqual([0]);
+    expect((service as any).parseProcessLine('bad process line')).toBeNull();
+  });
+
+  it('covers empty helper branches directly', async () => {
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: ''
+      })
+    );
+    await expect((service as any).getDockerContainerMemoryInfo()).resolves.toBeNull();
+
+    jest.spyOn(service as any, 'getDockerContainerMemoryInfo').mockResolvedValue(null);
+    const fsReadSpy = jest.spyOn(fs, 'readFile').mockResolvedValueOnce('104857600').mockResolvedValueOnce('max');
+    await expect((service as any).getContainerMemoryInfo()).resolves.toEqual({
+      usedMb: 100,
+      limitMb: null,
+      usedPercent: null
+    });
+    fsReadSpy.mockRestore();
+  });
+
   it('returns null container memory on non-linux systems', async () => {
     jest.doMock('os', () => ({
       ...jest.requireActual('os'),
