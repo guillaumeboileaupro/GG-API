@@ -86,18 +86,18 @@ export class AclRulesService {
       ...(groupIds.length ? [{ subjectType: 'group', subjectId: { $in: groupIds } }] : [])
     ];
 
-    const targetQuery =
-      normalizedTargetId === null
-        ? { $or: [{ targetId: null }, { targetId: { $exists: false } }] }
-        : { targetId: normalizedTargetId };
+    const query: Record<string, any> = {
+      targetType,
+      $or: subjectQuery
+    };
 
-    const rules = await this.aclModel
-      .find({
-        targetType,
-        ...targetQuery,
-        $or: subjectQuery
-      })
-      .exec();
+    if (normalizedTargetId === null) {
+      query.$and = [{ $or: [{ targetId: null }, { targetId: { $exists: false } }] }];
+    } else {
+      query.targetId = normalizedTargetId;
+    }
+
+    const rules = await this.aclModel.find(query).exec();
 
     if (!rules.length) return null;
 
