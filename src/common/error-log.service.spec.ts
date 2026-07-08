@@ -137,4 +137,41 @@ describe('ErrorLogService', () => {
     expect((service as any).resolveMirrorLogFilePath(primaryFile)).toBe(mirrorFile);
     expect((service as any).resolveMirrorLogFilePath(mirrorFile)).not.toBe(mirrorFile);
   });
+
+  it('falls back to existing non-writable paths and handles unwritable parent chains', () => {
+    fs.mkdirSync(path.dirname(primaryFile), { recursive: true });
+    fs.writeFileSync(primaryFile, '', 'utf8');
+    const canWriteSpy = jest.spyOn(service as any, 'canWritePath').mockReturnValue(false);
+
+    expect((service as any).resolveLogFilePath()).toBe(primaryFile);
+
+    canWriteSpy.mockRestore();
+    expect((service as any).canWritePath('/proc/errors.jsonl')).toBe(false);
+  });
+
+  it('parses defensive helper branches for invalid sources and generated ids', () => {
+    expect((service as any).parseLogLine('{"source":"other","timestamp":"2024-01-01","message":"x"}')).toBeNull();
+
+    const parsed = (service as any).parseLogLine(
+      JSON.stringify({
+        source: 'process',
+        timestamp: ' 2024-01-01T00:00:00.000Z ',
+        message: ' boom ',
+        statusCode: '500',
+        name: ' ErrorName '
+      })
+    );
+
+    expect(parsed).toEqual(
+      expect.objectContaining({
+        id: expect.any(String),
+        source: 'process',
+        timestamp: '2024-01-01T00:00:00.000Z',
+        message: 'boom',
+        name: 'ErrorName'
+      })
+    );
+    expect(parsed.statusCode).toBeUndefined();
+    expect((service as any).withOptionalNumber('statusCode', Number.NaN)).toEqual({});
+  });
 });
