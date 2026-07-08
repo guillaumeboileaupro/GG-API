@@ -88,4 +88,41 @@ describe("validateSecretsOrThrow", () => {
       )
     ).not.toThrow();
   });
+
+  it("enforces secrets in non-production when explicit enforcement is enabled", () => {
+    expect(() =>
+      validateSecretsOrThrow(
+        {
+          isProd: false,
+          enforceSecrets: true,
+          jwtSecret: "change_me",
+          refreshSecret: "change_me_too",
+          sessionSecret: "change_me_session"
+        },
+        {
+          JWT_SECRET: "change_me",
+          JWT_REFRESH_SECRET: "change_me_too",
+          SESSION_SECRET: "change_me_session"
+        }
+      )
+    ).toThrow(/Refusing to start/);
+  });
+
+  it("accepts JWT_REFRESH_SECRET as the refresh secret source", () => {
+    expect(() =>
+      validateSecretsOrThrow(
+        {
+          isProd: true,
+          jwtSecret: strongSecret,
+          refreshSecret: strongSecret,
+          sessionSecret: strongSecret
+        },
+        {
+          JWT_SECRET: strongSecret,
+          JWT_REFRESH_SECRET: strongSecret,
+          SESSION_SECRET: strongSecret
+        }
+      )
+    ).not.toThrow();
+  });
 });

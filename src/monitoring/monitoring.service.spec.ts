@@ -758,4 +758,19 @@ describe('MonitoringService', () => {
 
     await expect((service as any).getNetworkSpeed()).resolves.toEqual({ downloadMbps: 0, uploadMbps: 0 });
   });
+
+  it('covers remaining parser and virtual filesystem guards cheaply', async () => {
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: [
+          'Filesystem Type 1024-blocks Used Available Capacity Mounted on',
+          '/dev/sda1 ext4 100 50 50 50%'
+        ].join('\n')
+      })
+    );
+
+    await expect((service as any).getDfMap()).resolves.toEqual({});
+    expect((service as any).isVirtualFilesystem('cgroup2', '/sys/fs/cgroup')).toBe(true);
+    expect((service as any).parseProcessLine('pid root 1 2 3 4 5 cmd')).toBeNull();
+  });
 });
