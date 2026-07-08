@@ -189,6 +189,31 @@ describe('VaultwardenBridgeService', () => {
     expect(result.csv).toContain('"Sup3rSecret!"');
   });
 
+  it('prepareVaultwardenSyncCsv applies the pending updatedAt filter from the last sync timestamp', async () => {
+    const lastSyncPreparedAt = new Date('2024-01-04T00:00:00.000Z');
+    const user = makeUser({
+      vaultwardenSync: {
+        provisioned: true,
+        provisionStatus: 'success',
+        lastSyncPreparedAt
+      }
+    });
+    const lean = jest.fn().mockResolvedValue([]);
+    const sort = jest.fn().mockReturnValue({ lean });
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.find.mockReturnValue({ sort });
+
+    await service.prepareVaultwardenSyncCsv(USER_ID, 'pending');
+
+    expect(vaultEntryModel.find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: expect.any(Types.ObjectId),
+        updatedAt: { $gt: lastSyncPreparedAt }
+      })
+    );
+    expect(sort).toHaveBeenCalledWith({ updatedAt: -1 });
+  });
+
   it('syncNowForUser applies pull CSV then prepares a filtered export', async () => {
     const user = makeUser({
       vaultwardenSync: { provisioned: true, provisionStatus: 'success' }
@@ -411,6 +436,18 @@ describe('VaultwardenBridgeService', () => {
     expect(() => (service as any).parseVaultwardenCsv('   ')).toThrow(BadRequestException);
   });
 
+  it('rejects missing users and defensively handles empty parsed matrices', async () => {
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(null) });
+
+    await expect(service.getStatusForUser(USER_ID)).rejects.toThrow('User not found');
+
+    const parseCsvMatrixSpy = jest.spyOn(service as any, 'parseCsvMatrix').mockReturnValue([]);
+    expect(() => (service as any).parseVaultwardenCsv('name,login_password\nSite,secret')).toThrow(
+      'Vaultwarden pull CSV has no rows'
+    );
+    parseCsvMatrixSpy.mockRestore();
+  });
+
   it('maps Vaultwarden invite responses and helper fallbacks', async () => {
     const fetchMock = jest.fn();
     const originalFetch = global.fetch;
@@ -484,16 +521,66 @@ describe('VaultwardenBridgeService', () => {
       throw new Error('bad cipher');
     });
     expect((service as any).decryptDisplayField(' legacy ', 'enc', 'iv', 'tag')).toBe('legacy');
+    expect((service as any).decryptDisplayField(' legacy only ', undefined, undefined, undefined)).toBe('legacy only');
 
     vaultService.decryptStoredValue.mockImplementationOnce(() => {
       throw new Error('bad notes');
     });
     expect((service as any).vaultNotesValue({ notesEnc: 'enc', notesIv: 'iv', notesTag: 'tag' })).toBe('');
+    expect((service as any).vaultNotesValue({ notesEnc: 'enc' })).toBe('');
     expect((service as any).normalizeSyncKey('', '', '')).toBe('');
     expect((service as any).normalizeBaseUrl('  http://vaultwarden/// ')).toBe('http://vaultwarden');
     expect((service as any).normalizeBaseUrl('   ')).toBe('');
     expect((service as any).limitMessage('abcdef', 5)).toBe('ab...');
     expect((service as any).maskEmail('not-an-email')).toBe('unknown');
     expect((service as any).maskEmail('a@example.com')).toBe('a*@example.com');
+    expect((service as any).importedTitleFromUri('notaurl-but-long')).toBe('notaurl-but-long');
+  });
+
+  it('skips pull rows without a sync key and ignores blank CSV rows', async () => {
+    const parseVaultwardenCsvSpy = jest.spyOn(service as any, 'parseVaultwardenCsv').mockReturnValue({
+      source: 'vaultwarden_csv',
+      rowsTotal: 2,
+      rows: [
+        {
+          type: 'login',
+          title: '',
+          username: '',
+          password: 'secret',
+          uri: '',
+          notes: ''
+        }
+      ],
+      skippedMissingPassword: 0,
+      skippedUnsupportedType: 0,
+      skippedInvalid: 0
+    });
+    vaultService.listEntries.mockResolvedValue([]);
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(makeUser()) });
+
+    const pullResult = await (service as any).pullVaultwardenCsvIntoInternal(USER_ID, 'ignored');
+
+    expect(vaultService.createEntry).not.toHaveBeenCalled();
+    expect(vaultService.updateEntry).not.toHaveBeenCalled();
+    expect(pullResult.stats.rowsProcessed).toBe(1);
+    expect(pullResult.stats.imported).toBe(0);
+    expect(pullResult.touchedEntryIds).toEqual([]);
+
+    parseVaultwardenCsvSpy.mockRestore();
+    const parsed = (service as any).parseVaultwardenCsv([
+      'name,login_password,login_uri',
+      ',,',
+      'Site,secret,https://example.com'
+    ].join('\n'));
+    expect(parsed.rows).toEqual([
+      {
+        type: 'login',
+        title: 'Site',
+        username: '',
+        password: 'secret',
+        uri: 'https://example.com',
+        notes: ''
+      }
+    ]);
   });
 });
