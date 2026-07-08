@@ -4,6 +4,7 @@ jest.mock('child_process', () => ({
 
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
+import { appConfig } from '../common/config';
 import { MonitoringService } from './monitoring.service';
 
 const execFileMock = execFile as unknown as jest.Mock;
@@ -709,6 +710,42 @@ describe('MonitoringService', () => {
     fsReadSpy.mockRestore();
   });
 
+  it('covers additional docker, cgroup and cache parser fallbacks directly', async () => {
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'gg-project\nno-tab-entry\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'gg-project\tbad / 2GiB\n'
+        })
+      );
+
+    await expect((service as any).getDockerContainerMemoryInfo()).resolves.toBeNull();
+    await expect((service as any).getDockerContainerMemoryInfo()).resolves.toBeNull();
+
+    jest.spyOn(service as any, 'getDockerContainerMemoryInfo').mockResolvedValue(null);
+    const fsReadSpy = jest.spyOn(fs, 'readFile')
+      .mockResolvedValueOnce('not-a-number')
+      .mockResolvedValueOnce('209715200')
+      .mockRejectedValueOnce(new Error('cgroup v1 unavailable'))
+      .mockResolvedValueOnce('MemTotal: 1024 kB\n');
+
+    await expect((service as any).getContainerMemoryInfo()).resolves.toEqual({
+      usedMb: null,
+      limitMb: null,
+      usedPercent: null
+    });
+    await expect((service as any).getCachedMemoryGb()).resolves.toBe(0);
+    fsReadSpy.mockRestore();
+
+    expect((service as any).parseDockerMemoryToBytes(undefined)).toBeNull();
+    expect((service as any).parseDockerMemoryToBytes('12')).toBeNull();
+    expect((service as any).parseDockerMemoryToBytes('12XB')).toBeNull();
+  });
+
   it('returns null container memory on non-linux systems', async () => {
     jest.doMock('os', () => ({
       ...jest.requireActual('os'),
@@ -729,6 +766,53 @@ describe('MonitoringService', () => {
       });
     } finally {
       jest.dontMock('os');
+    }
+  });
+
+  it('returns other linux-only helpers as null on non-linux systems', async () => {
+    jest.doMock('os', () => ({
+      ...jest.requireActual('os'),
+      platform: jest.fn(() => 'darwin')
+    }));
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { MonitoringService: IsolatedMonitoringService } = await import('./monitoring.service');
+        const isolatedService = new IsolatedMonitoringService(modelMock as any);
+
+        await expect((isolatedService as any).getCpuTemp()).resolves.toBeNull();
+        await expect((isolatedService as any).readNetDev()).resolves.toBeNull();
+      });
+    } finally {
+      jest.dontMock('os');
+    }
+  });
+
+  it('falls back to the root mount when the default storage volume has no mount path', async () => {
+    jest.doMock('../common/storage-volumes', () => ({
+      getDefaultStorageVolume: () => ({ mountPath: '' })
+    }));
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { MonitoringService: IsolatedMonitoringService } = await import('./monitoring.service');
+        const isolatedService = new IsolatedMonitoringService(modelMock as any);
+
+        execFileMock.mockImplementationOnce((_cmd: string, args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) => {
+          expect(args).toEqual(['-kP', '/']);
+          cb(null, {
+            stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1048576 524288 524288 50% /\n'
+          });
+        });
+
+        await expect((isolatedService as any).getStorageUsage()).resolves.toEqual({
+          usedGb: 0.5,
+          totalGb: 1,
+          percent: 50
+        });
+      });
+    } finally {
+      jest.dontMock('../common/storage-volumes');
     }
   });
 
@@ -757,6 +841,85 @@ describe('MonitoringService', () => {
     jest.spyOn(service as any, 'delay').mockResolvedValue(undefined);
 
     await expect((service as any).getNetworkSpeed()).resolves.toEqual({ downloadMbps: 0, uploadMbps: 0 });
+  });
+
+  it('covers malformed netdev rows, root mount fallback and direct helper defaults', async () => {
+    const originalStorageRoot = appConfig.storageRoot;
+    appConfig.storageRoot = ' /srv/storage ';
+
+    try {
+      const readFileSpy = jest.spyOn(fs, 'readFile').mockResolvedValue(
+        'Inter-|   Receive                                                |  Transmit\n' +
+          ' face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n' +
+          'eth0 200 0 0 0 0 0 0 0 400 0 0 0 0 0 0 0\n' +
+          'eth1: 1 2 3\n' +
+          'eth2: bad 0 0 0 0 0 0 0 bad\n'
+      );
+
+      await expect((service as any).readNetDev()).resolves.toEqual(expect.objectContaining({ rxBytes: 0, txBytes: 0 }));
+      readFileSpy.mockRestore();
+
+      expect((service as any).findMountInfo({ name: 'sda', mountpoint: '/', fstype: undefined })).toEqual({
+        mountpoint: '/',
+        fstype: ''
+      });
+      expect((service as any).parseProcessLine('123 root NaN NaN NaN NaN NaN cmd')).toEqual({
+        pid: 123,
+        user: 'root',
+        cpuPercent: 0,
+        memPercent: 0,
+        rssMb: 0,
+        vszMb: 0,
+        elapsedSec: null,
+        command: 'cmd'
+      });
+      expect((service as any).requiredMounts()).toEqual(expect.arrayContaining(['/srv/storage']));
+
+      execFileMock
+        .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+          cb(null, {
+            stdout: [
+              'Filesystem Type 1024-blocks Used Available Capacity Mounted on',
+              '/dev/sda1 ext4 100 40 60 40%'
+            ].join('\n')
+          })
+        )
+        .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+          cb(null, {
+            stdout: JSON.stringify({ blockdevices: [] })
+          })
+        )
+        .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+          cb(null, {
+            stdout: '194 Temperature_Celsius - - - - - - - 37\n'
+          })
+        );
+
+      await expect((service as any).getDfMap()).resolves.toEqual({});
+      jest.spyOn(service as any, 'getDfMap').mockResolvedValue({
+        '/': { sizeGb: 10, usedGb: 6, freeGb: 4, fsType: 'ext4' }
+      });
+      jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/']);
+
+      await expect((service as any).getDiskListWithFallback()).resolves.toEqual({
+        disks: [
+          expect.objectContaining({
+            id: 'mount-_',
+            name: 'Root FS',
+            mount: '/',
+            fs: 'ext4',
+            sizeGb: 10,
+            usedGb: 6,
+            temp: null,
+            health: 'ok'
+          })
+        ],
+        warnings: []
+      });
+      await expect((service as any).getDiskTemp('sda')).resolves.toBe(37);
+    } finally {
+      appConfig.storageRoot = originalStorageRoot;
+    }
   });
 
   it('covers remaining parser and virtual filesystem guards cheaply', async () => {

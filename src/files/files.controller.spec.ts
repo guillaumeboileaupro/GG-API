@@ -104,4 +104,21 @@ describe('FilesController', () => {
       expect.stringContaining('filename="_"')
     );
   });
+
+  it('uses the download fallback when the source filename is missing entirely', async () => {
+    filesService.prepareDownload.mockResolvedValue({
+      filename: undefined,
+      mimeType: 'application/octet-stream',
+      fullPath: '/tmp/report.bin'
+    });
+    filesService.openReadStream.mockReturnValue(Readable.from(['hello']));
+    const res = { setHeader: jest.fn() } as any;
+
+    await controller.download({ userId: 'u1' }, 'docs/report.bin', res);
+
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Disposition',
+      expect.stringContaining('filename="download"')
+    );
+  });
 });

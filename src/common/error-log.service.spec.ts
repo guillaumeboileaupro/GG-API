@@ -149,6 +149,27 @@ describe('ErrorLogService', () => {
     expect((service as any).canWritePath('/proc/errors.jsonl')).toBe(false);
   });
 
+  it('returns false when parent resolution reaches a missing filesystem root', async () => {
+    jest.doMock('fs', () => {
+      const actual = jest.requireActual('fs');
+      return {
+        ...actual,
+        existsSync: jest.fn(() => false)
+      };
+    });
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { ErrorLogService: IsolatedErrorLogService } = await import('./error-log.service');
+        const isolatedService = new IsolatedErrorLogService();
+
+        expect((isolatedService as any).canWritePath('/missing-root/path/errors.jsonl')).toBe(false);
+      });
+    } finally {
+      jest.dontMock('fs');
+    }
+  });
+
   it('parses defensive helper branches for invalid sources and generated ids', () => {
     expect((service as any).parseLogLine('{"source":"other","timestamp":"2024-01-01","message":"x"}')).toBeNull();
 

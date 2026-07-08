@@ -70,6 +70,17 @@ describe('UsersService', () => {
     });
   });
 
+  it('buildPublicProfileLinks falls back to the display name when name parts are absent', () => {
+    const links = service.buildPublicProfileLinks(
+      makeUser({ username: undefined, firstName: undefined, lastName: undefined, displayName: 'Ada Lovelace' }) as any
+    );
+
+    expect(links).toEqual({
+      linkedin: 'https://www.linkedin.com/in/ada-lovelace',
+      researchGate: 'https://www.researchgate.net/profile/ada-lovelace'
+    });
+  });
+
   it('buildPublicProfileLinks returns no links when username and names are blank', () => {
     const links = service.buildPublicProfileLinks(
       makeUser({ username: '   ', displayName: '   ', firstName: ' ', lastName: ' ' }) as any
@@ -151,6 +162,13 @@ describe('UsersService', () => {
     userModel.findById.mockReturnValue({ exec: () => Promise.resolve(null) });
 
     await expect(service.findById('507f1f77bcf86cd799439011')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('findById returns the resolved user document when present', async () => {
+    const user = makeUser();
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+
+    await expect(service.findById('507f1f77bcf86cd799439011')).resolves.toBe(user);
   });
 
   it('updateProfile persists editable fields and normalizes blank username', async () => {
@@ -248,6 +266,35 @@ describe('UsersService', () => {
     });
   });
 
+  it('toUserDto keeps optional dates absent and rebuilds default feature flags when source fields are missing', () => {
+    const user = makeUser({
+      username: undefined,
+      firstName: undefined,
+      lastName: undefined,
+      lastLoginAt: undefined,
+      createdAt: undefined,
+      updatedAt: undefined
+    });
+    delete user.featureFlags;
+
+    const dto = service.toUserDto(user as any);
+
+    expect(dto.publicProfileLinks).toEqual({
+      linkedin: 'https://www.linkedin.com/in/test-user',
+      researchGate: 'https://www.researchgate.net/profile/test-user'
+    });
+    expect(dto.lastLoginAt).toBeUndefined();
+    expect(dto.createdAt).toBeUndefined();
+    expect(dto.updatedAt).toBeUndefined();
+    expect(dto.featureFlags).toEqual(
+      expect.objectContaining({
+        drive: true,
+        files: true,
+        monitoring: true
+      })
+    );
+  });
+
   it('updatePasswordHash, updateLastLogin and clearPasswordReset issue the expected mongo updates', async () => {
     userModel.updateOne.mockReturnValue({ exec: () => Promise.resolve(undefined) });
     const loginDate = new Date('2024-06-01T12:00:00.000Z');
@@ -285,5 +332,16 @@ describe('UsersService', () => {
 
     await expect(service.findByResetTokenHash('hash')).resolves.toBe('user-doc');
     expect(userModel.findOne).toHaveBeenCalledWith({ resetTokenHash: 'hash' });
+  });
+
+  it('updateLastLogin uses the current date when none is provided', async () => {
+    userModel.updateOne.mockReturnValue({ exec: () => Promise.resolve(undefined) });
+
+    await service.updateLastLogin('507f1f77bcf86cd799439011');
+
+    expect(userModel.updateOne).toHaveBeenCalledWith(
+      { _id: expect.any(Types.ObjectId) },
+      { lastLoginAt: expect.any(Date) }
+    );
   });
 });
