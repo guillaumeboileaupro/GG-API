@@ -63,7 +63,9 @@ describe('FilesController', () => {
 
     await expect(controller.move({ userId: 'u1' }, { from: '', to: '' } as any)).rejects.toBeInstanceOf(BadRequestException);
     await expect(controller.move({ userId: 'u1' }, { from: 'a', to: 'b' } as any)).resolves.toEqual({ ok: true });
+    await expect(controller.move({ userId: 'u1' }, { fromPath: 'legacy-a', toPath: 'legacy-b' } as any)).resolves.toEqual({ ok: true });
     expect(filesService.move).toHaveBeenCalledWith('u1', 'a', 'b');
+    expect(filesService.move).toHaveBeenLastCalledWith('u1', 'legacy-a', 'legacy-b');
   });
 
   it('delegates list, create folder, delete, inspect zip and extract zip', async () => {
@@ -80,5 +82,26 @@ describe('FilesController', () => {
     await expect(
       controller.extractZip({ userId: 'u1' }, { zipPath: 'archive.zip', destinationPath: 'docs', entries: ['a'] } as any)
     ).resolves.toEqual({ ok: true });
+    await expect(
+      controller.extractZip({ userId: 'u1' }, { zipPath: 'archive.zip', destinationPath: 'docs' } as any)
+    ).resolves.toEqual({ ok: true });
+    expect(filesService.extractZip).toHaveBeenLastCalledWith('u1', 'archive.zip', 'docs', []);
+  });
+
+  it('falls back to a default download filename when the source name is blank', async () => {
+    filesService.prepareDownload.mockResolvedValue({
+      filename: ' \n ',
+      mimeType: 'application/octet-stream',
+      fullPath: '/tmp/report.bin'
+    });
+    filesService.openReadStream.mockReturnValue(Readable.from(['hello']));
+    const res = { setHeader: jest.fn() } as any;
+
+    await controller.download({ userId: 'u1' }, 'docs/report.bin', res);
+
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Disposition',
+      expect.stringContaining('filename="_"')
+    );
   });
 });
