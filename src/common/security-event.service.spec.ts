@@ -50,6 +50,25 @@ describe('SecurityEventService', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Unable to ensure TTL index'));
   });
 
+  it('logs non-Error TTL failures defensively', async () => {
+    const warnSpy = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+    eventModel.collection.createIndex.mockRejectedValue('boom-string');
+
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('boom-string'));
+  });
+
+  it('uses the default TTL when the configured value is not finite', async () => {
+    appConfig.securityEventsTtlSec = Number.NaN;
+
+    await service.onModuleInit();
+
+    expect(eventModel.collection.createIndex).toHaveBeenCalledWith(
+      { timestamp: 1 },
+      { expireAfterSeconds: 15552000 }
+    );
+  });
+
   it('appends sanitized security events and ignores persistence errors', async () => {
     const warnSpy = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
 
@@ -87,6 +106,10 @@ describe('SecurityEventService', () => {
     eventModel.create.mockRejectedValueOnce(new Error('write failed'));
     await expect(service.append({ type: 'x' })).resolves.toBeUndefined();
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("Unable to persist security event 'x'"));
+
+    eventModel.create.mockRejectedValueOnce('write failed as string');
+    await expect(service.append({ type: 'y' })).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("Unable to persist security event 'y': write failed as string"));
   });
 
   it('detects a spike and appends an alert event once threshold is crossed', async () => {
@@ -139,6 +162,52 @@ describe('SecurityEventService', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("Unable to evaluate security spike for 'auth_login_failed'"));
   });
 
+  it('falls back to the generic source type when the incoming event type is empty', async () => {
+    eventModel.countDocuments.mockReturnValue({ exec: () => Promise.resolve(1) });
+    eventModel.findOne.mockReturnValue({ exec: () => Promise.resolve(null) });
+
+    await service.appendWithSpikeAlert({ type: '   ', ip: '127.0.0.1' }, { threshold: 5 });
+
+    expect(eventModel.countDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'security_event'
+      })
+    );
+  });
+
+  it('stops spike creation when the count stays below the threshold and normalizes custom options', async () => {
+    eventModel.countDocuments.mockReturnValue({ exec: () => Promise.resolve(1) });
+    eventModel.findOne.mockReturnValue({ exec: () => Promise.resolve(null) });
+    const appendSpy = jest.spyOn(service, 'append');
+
+    await service.appendWithSpikeAlert(
+      {
+        type: ' auth_login_failed ',
+        ip: ' 127.0.0.1 ',
+        method: '\u0000'
+      },
+      {
+        windowMs: 10,
+        threshold: 1,
+        spikeType: ' custom_spike '
+      }
+    );
+
+    expect(eventModel.countDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'auth_login_failed',
+        ip: '127.0.0.1'
+      })
+    );
+    expect(eventModel.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'custom_spike',
+        ip: '127.0.0.1'
+      })
+    );
+    expect(appendSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('lists events with sanitized filters and normalized limits', async () => {
     const exec = jest.fn().mockResolvedValue(['row']);
     const limit = jest.fn().mockReturnValue({ exec });
@@ -162,6 +231,27 @@ describe('SecurityEventService', () => {
     expect(limit).toHaveBeenCalledWith(1000);
 
     await service.list({ limit: 0 });
+    expect(limit).toHaveBeenLastCalledWith(200);
+  });
+
+  it('uses the default list limit and default payload values when inputs are empty', async () => {
+    const exec = jest.fn().mockResolvedValue(['row']);
+    const limit = jest.fn().mockReturnValue({ exec });
+    const sort = jest.fn().mockReturnValue({ limit });
+    eventModel.find.mockReturnValue({ sort });
+
+    await expect(service.append({ type: '', method: '  ', metadata: undefined })).resolves.toBeUndefined();
+    expect(eventModel.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'security_event',
+        severity: 'warn',
+        method: '',
+        metadata: {}
+      })
+    );
+
+    await expect(service.list()).resolves.toEqual(['row']);
+    expect(eventModel.find).toHaveBeenLastCalledWith({});
     expect(limit).toHaveBeenLastCalledWith(200);
   });
 });

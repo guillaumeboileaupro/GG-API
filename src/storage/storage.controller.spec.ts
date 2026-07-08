@@ -75,6 +75,18 @@ describe('StorageController', () => {
     ]);
   });
 
+  it('skips disks without read access', async () => {
+    aclRules.canAccess
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    const result = await controller.listDisks(user);
+
+    expect(result).toEqual([
+      { diskId: 'local', label: 'Local', type: 'local', capacity: 100, free: 40 }
+    ]);
+  });
+
   it('rejects missing disk identifiers', async () => {
     await expect(controller.listTree(user, {} as any)).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -83,6 +95,10 @@ describe('StorageController', () => {
     aclRules.canAccess.mockResolvedValue(false);
 
     await expect(controller.listTree(user, { diskId: 'disk1' } as any)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('rejects unknown volumes before checking ACLs', async () => {
+    await expect(controller.listTree(user, { diskId: 'missing' } as any)).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('creates folders via parentPath or path', async () => {
@@ -145,6 +161,41 @@ describe('StorageController', () => {
     expect(res.setHeader).toHaveBeenCalledWith(
       'Content-Disposition',
       expect.stringContaining('attachment; filename="demo _file_.txt"')
+    );
+  });
+
+  it('returns a normalized empty tree path and validates missing download paths', async () => {
+    storageService.listEntries.mockResolvedValue([{ name: 'docs' }]);
+
+    await expect(controller.listTree(user, { diskId: 'disk1' } as any)).resolves.toEqual({
+      diskId: 'disk1',
+      path: '',
+      items: [{ name: 'docs' }]
+    });
+    await expect(controller.openFile(user, 'disk1', '', '', undefined, { setHeader: jest.fn() } as any)).rejects.toBeInstanceOf(
+      BadRequestException
+    );
+  });
+
+  it('passes null target ids to ACLs for local volumes and normalizes attachment filenames', async () => {
+    storageService.openFile.mockResolvedValue({
+      fullPath: '/tmp/demo.txt',
+      filename: ' \u0000 ',
+      mimeType: 'text/plain'
+    });
+    const res = { setHeader: jest.fn() } as any;
+
+    await controller.download(user, 'local', '', 'docs/demo.txt', res);
+
+    expect(aclRules.canAccess).toHaveBeenCalledWith(
+      { userId: 'u1', role: 'user' },
+      'local',
+      null,
+      'read'
+    );
+    expect(res.setHeader).toHaveBeenCalledWith(
+      'Content-Disposition',
+      expect.stringContaining('filename="_"')
     );
   });
 });
