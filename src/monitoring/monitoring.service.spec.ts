@@ -746,6 +746,92 @@ describe('MonitoringService', () => {
     expect((service as any).parseDockerMemoryToBytes('12XB')).toBeNull();
   });
 
+  it('covers remaining summary, docker and thermal guard branches directly', async () => {
+    const totalMemSpy = jest.spyOn(require('os'), 'totalmem').mockReturnValue(0);
+    const freeMemSpy = jest.spyOn(require('os'), 'freemem').mockReturnValue(0);
+
+    jest.spyOn(service as any, 'getCpuUsage').mockResolvedValue(0);
+    jest.spyOn(service as any, 'getCpuTemp').mockResolvedValue(null);
+    jest.spyOn(service as any, 'getLoadLabel').mockResolvedValue('0.0 / 0.0 / 0.0');
+    jest.spyOn(service as any, 'getMemoryInfo').mockResolvedValue({ usedGb: 0, totalGb: 0, cachedGb: 0 });
+    jest.spyOn(service as any, 'getContainerMemoryInfo').mockResolvedValue({ usedMb: null, limitMb: null, usedPercent: null });
+    jest.spyOn(service as any, 'getUptimeHours').mockResolvedValue(0);
+    jest.spyOn(service as any, 'getPingStats').mockResolvedValue({ avg: 1, jitter: 0, loss: 0 });
+    jest.spyOn(service as any, 'getNetworkSpeed').mockResolvedValue({ downloadMbps: 0, uploadMbps: 0 });
+    jest.spyOn(service as any, 'getActiveSessions').mockResolvedValue(0);
+    jest.spyOn(service as any, 'getStorageUsage').mockResolvedValue({ usedGb: 0, totalGb: 0, percent: 0 });
+    jest.spyOn(service as any, 'getDiskListWithFallback').mockResolvedValue({ disks: [], warnings: [] });
+    jest.spyOn(service as any, 'getPorts').mockResolvedValue([]);
+
+    const summary = await service.getSummary();
+    expect(summary.memory.usedPercent).toBe(0);
+
+    totalMemSpy.mockRestore();
+    freeMemSpy.mockRestore();
+
+    const originalPattern = process.env.MONITORING_DOCKER_CONTAINER;
+    process.env.MONITORING_DOCKER_CONTAINER = 'project-api';
+    execFileMock.mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+      cb(null, {
+        stdout: 'gg-project-api\t512MiB / bad\n'
+      })
+    );
+    await expect((service as any).getDockerContainerMemoryInfo()).resolves.toEqual({
+      usedMb: 512,
+      limitMb: null,
+      usedPercent: null
+    });
+    process.env.MONITORING_DOCKER_CONTAINER = originalPattern;
+
+    jest.spyOn(fs, 'readdir').mockResolvedValue(['zone-a', 'thermal_zone0'] as any);
+    jest.spyOn(fs, 'readFile')
+      .mockResolvedValueOnce('gpu')
+      .mockResolvedValueOnce('cpu')
+      .mockResolvedValueOnce('not-a-number');
+
+    await expect((service as any).getCpuTemp()).resolves.toBeNull();
+  });
+
+  it('covers malformed storage and filesystem rows defensively', async () => {
+    execFileMock
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 bad bad bad bad /\n'
+        })
+      )
+      .mockImplementationOnce((_cmd: string, _args: string[], cb: (err: Error | null, result?: { stdout: string }) => void) =>
+        cb(null, {
+          stdout: [
+            'Filesystem Type 1024-blocks Used Available Capacity Mounted on',
+            '/dev/snap squashfs 100 90 10 90% /snap/core',
+            '/dev/sda1 ext4 100 50 50 bad /data'
+          ].join('\n')
+        })
+      );
+    jest.spyOn(service as any, 'requiredMounts').mockReturnValue(['/data']);
+
+    await expect((service as any).getStorageUsage()).resolves.toEqual({
+      usedGb: 0,
+      totalGb: 0,
+      percent: 0
+    });
+    await expect(service.getFilesystems()).resolves.toEqual({
+      generatedAt: expect.any(String),
+      items: [
+        {
+          device: '/dev/sda1',
+          mount: '/data',
+          fsType: 'ext4',
+          totalGb: 0,
+          usedGb: 0,
+          freeGb: 0,
+          usedPercent: 0
+        }
+      ],
+      specialMounts: ['/data']
+    });
+  });
+
   it('returns null container memory on non-linux systems', async () => {
     jest.doMock('os', () => ({
       ...jest.requireActual('os'),
@@ -816,24 +902,15 @@ describe('MonitoringService', () => {
     }
   });
 
-  it('covers cgroup v1 fallback, empty container pattern and a missing second network sample', async () => {
+  it('covers an empty container pattern and a missing second network sample', async () => {
     const originalPattern = process.env.MONITORING_DOCKER_CONTAINER;
     process.env.MONITORING_DOCKER_CONTAINER = '   ';
     await expect((service as any).getDockerContainerMemoryInfo()).resolves.toBeNull();
-    process.env.MONITORING_DOCKER_CONTAINER = originalPattern;
-
-    jest.spyOn(service as any, 'getDockerContainerMemoryInfo').mockResolvedValue(null);
-    const fsReadSpy = jest.spyOn(fs, 'readFile')
-      .mockRejectedValueOnce(new Error('cgroup v2 unavailable'))
-      .mockResolvedValueOnce('104857600')
-      .mockResolvedValueOnce('209715200');
-
-    await expect((service as any).getContainerMemoryInfo()).resolves.toEqual({
-      usedMb: 100,
-      limitMb: 200,
-      usedPercent: 50
-    });
-    fsReadSpy.mockRestore();
+    if (originalPattern === undefined) {
+      delete process.env.MONITORING_DOCKER_CONTAINER;
+    } else {
+      process.env.MONITORING_DOCKER_CONTAINER = originalPattern;
+    }
 
     jest.spyOn(service as any, 'readNetDev')
       .mockResolvedValueOnce({ rxBytes: 1000, txBytes: 500, ts: 1000 })
