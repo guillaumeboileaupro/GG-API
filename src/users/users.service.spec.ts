@@ -70,6 +70,14 @@ describe('UsersService', () => {
     });
   });
 
+  it('buildPublicProfileLinks returns no links when username and names are blank', () => {
+    const links = service.buildPublicProfileLinks(
+      makeUser({ username: '   ', displayName: '   ', firstName: ' ', lastName: ' ' }) as any
+    );
+
+    expect(links).toEqual({});
+  });
+
   it('resolvePublicProfileLinks reports provider reachability and network failures', async () => {
     const user = makeUser({ username: 'ada' });
     fetchSpy
@@ -94,6 +102,18 @@ describe('UsersService', () => {
     expect(result.reachability.researchGate).toEqual({
       url: 'https://www.researchgate.net/profile/ada',
       reachable: null
+    });
+  });
+
+  it('resolvePublicProfileLinks skips fetch calls when no public link can be built', async () => {
+    const user = makeUser({ username: '   ', displayName: '   ', firstName: ' ', lastName: ' ' });
+
+    const result = await service.resolvePublicProfileLinks(user as any);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      links: {},
+      reachability: {}
     });
   });
 
@@ -165,6 +185,20 @@ describe('UsersService', () => {
     await expect(
       service.updateProfile('507f1f77bcf86cd799439011', { username: 'taken' })
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('updateProfile does not recheck uniqueness when the username is unchanged', async () => {
+    const user = makeUser({ username: 'current' });
+    user.save = jest.fn().mockResolvedValue(user);
+    jest.spyOn(service, 'findById').mockResolvedValue(user as any);
+
+    const result = await service.updateProfile('507f1f77bcf86cd799439011', {
+      username: 'current',
+      displayName: 'Same user'
+    });
+
+    expect(userModel.findOne).not.toHaveBeenCalled();
+    expect(result.displayName).toBe('Same user');
   });
 
   it('toUserDto maps public fields and normalizes feature flags', () => {
