@@ -125,4 +125,22 @@ describe("validateSecretsOrThrow", () => {
       )
     ).not.toThrow();
   });
+
+  it("rejects blank configured secrets even when the env variables exist", () => {
+    expect(() =>
+      validateSecretsOrThrow(
+        {
+          isProd: true,
+          jwtSecret: "   ",
+          refreshSecret: strongSecret,
+          sessionSecret: strongSecret
+        },
+        {
+          JWT_SECRET: strongSecret,
+          REFRESH_SECRET: strongSecret,
+          SESSION_SECRET: strongSecret
+        }
+      )
+    ).toThrow(/JWT_SECRET uses a placeholder\/default value/);
+  });
 });
