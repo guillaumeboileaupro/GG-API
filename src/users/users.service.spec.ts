@@ -344,4 +344,21 @@ describe('UsersService', () => {
       { lastLoginAt: expect.any(Date) }
     );
   });
+
+  it('covers private slug and name resolution fallbacks directly', () => {
+    expect((service as any).toSlug(undefined)).toBe('');
+    expect(
+      (service as any).resolveNameParts(
+        makeUser({
+          firstName: '   ',
+          lastName: undefined,
+          displayName: ' Ada Lovelace '
+        }) as any
+      )
+    ).toEqual({
+      first: '',
+      last: '',
+      full: 'Ada Lovelace'
+    });
+  });
 });

@@ -12,6 +12,23 @@ describe('mfa.util', () => {
     expect(secret.length).toBeGreaterThanOrEqual(32);
   });
 
+  it('encodes residual base32 bits when random bytes are not aligned to 5-bit blocks', () => {
+    jest.doMock('crypto', () => ({
+      ...jest.requireActual('crypto'),
+      randomBytes: jest.fn(() => Buffer.from([0xff]))
+    }));
+
+    try {
+      jest.isolateModules(() => {
+        const { generateTotpSecret: isolatedGenerateTotpSecret } = require('./mfa.util') as typeof import('./mfa.util');
+        expect(isolatedGenerateTotpSecret()).toBe('74');
+      });
+    } finally {
+      jest.dontMock('crypto');
+      jest.resetModules();
+    }
+  });
+
   it('builds an otpauth url with encoded label and issuer', () => {
     const url = buildOtpAuthUrl('GG Project', 'user@example.com', 'SECRET123');
 

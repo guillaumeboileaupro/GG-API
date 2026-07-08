@@ -829,4 +829,51 @@ describe('StorageService behaviors', () => {
     renameSpy.mockRestore();
     unlinkSpy.mockRestore();
   });
+
+  it('covers remaining storage listing and upload helper branches directly', async () => {
+    await service.createFolder(ownerId, 'local', '', 'docs');
+
+    const readdirSpy = jest.spyOn(fs, 'readdir').mockResolvedValueOnce([
+      {
+        name: 'ghost',
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => false
+      } as any,
+      {
+        name: 'report.txt',
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true
+      } as any,
+      {
+        name: 'archive',
+        isSymbolicLink: () => false,
+        isDirectory: () => true,
+        isFile: () => false
+      } as any
+    ]);
+    const statSpy = jest.spyOn(fs, 'stat').mockResolvedValue({
+      size: 1,
+      mtime: new Date('2024-01-01T00:00:00.000Z')
+    } as any);
+
+    const items = await service.listEntries(ownerId, 'local', 'docs');
+    expect(items.map((item) => item.name)).toEqual(['archive', 'report.txt']);
+    readdirSpy.mockRestore();
+    statSpy.mockRestore();
+
+    const uploaded = await service.uploadFiles(ownerId, 'local', 'docs', [
+      {
+        fieldname: '',
+        buffer: Buffer.from('hello')
+      } as Express.Multer.File
+    ]);
+    expect(uploaded).toEqual([
+      expect.objectContaining({
+        name: 'file',
+        path: 'docs/file'
+      })
+    ]);
+  });
 });

@@ -165,6 +165,32 @@ describe('ErrorLogService', () => {
     }
   });
 
+  it('logs Error-based read failures and returns an empty list', async () => {
+    jest.doMock('fs', () => {
+      const actual = jest.requireActual('fs');
+      return {
+        ...actual,
+        existsSync: jest.fn((target: fs.PathLike) => String(target) === primaryFile),
+        readFileSync: jest.fn(() => {
+          throw new Error('bad read error');
+        })
+      };
+    });
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { ErrorLogService: IsolatedErrorLogService } = await import('./error-log.service');
+        const isolatedService = new IsolatedErrorLogService();
+        const warnSpy = jest.spyOn((isolatedService as any).logger, 'warn').mockImplementation(() => undefined);
+
+        expect(isolatedService.readAll()).toEqual({ logFile: primaryFile, items: [] });
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('bad read error'));
+      });
+    } finally {
+      jest.dontMock('fs');
+    }
+  });
+
   it('prefers existing writable files and falls back to creatable paths', () => {
     fs.mkdirSync(path.dirname(primaryFile), { recursive: true });
     fs.writeFileSync(primaryFile, '', 'utf8');
@@ -172,6 +198,23 @@ describe('ErrorLogService', () => {
     expect((service as any).resolveLogFilePath()).toBe(primaryFile);
     expect((service as any).resolveMirrorLogFilePath(primaryFile)).toBe(mirrorFile);
     expect((service as any).resolveMirrorLogFilePath(mirrorFile)).not.toBe(mirrorFile);
+  });
+
+  it('covers remaining log path fallbacks directly', () => {
+    process.env.APP_ERROR_LOG_FILE_API_PATH = '/tmp/gg-custom-errors.jsonl';
+    process.env.APP_ERROR_LOG_FILE = '';
+    process.env.MAKE_ERROR_LOG_FILE = '';
+
+    const canWriteSpy = jest.spyOn(service as any, 'canWritePath').mockReturnValue(false);
+    expect((service as any).resolveLogFilePath()).toBe('/tmp/gg-custom-errors.jsonl');
+    canWriteSpy.mockRestore();
+
+    const fallbackOnlyService = new ErrorLogService() as any;
+    fallbackOnlyService.fallbackLogPaths = [];
+    delete process.env.APP_ERROR_LOG_FILE_API_PATH;
+    delete process.env.APP_ERROR_LOG_FILE;
+    delete process.env.MAKE_ERROR_LOG_FILE;
+    expect(fallbackOnlyService.resolveLogFilePath()).toBeUndefined();
   });
 
   it('returns no mirror path when no writable mirror candidate exists', () => {

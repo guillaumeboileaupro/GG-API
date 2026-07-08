@@ -104,4 +104,36 @@ describe('storage-volumes', () => {
     });
     expect(notArray.getDefaultStorageVolume().id).toBe('local');
   });
+
+  it('covers helper fallbacks for empty mount paths and default volume resolution', () => {
+    const storageVolumes = loadStorageVolumesModule({
+      STORAGE_VOLUMES: JSON.stringify([
+        { id: 'disk-a' },
+        { id: 'disk-b', mountPath: '/srv/b', isDefault: false }
+      ])
+    });
+
+    expect(storageVolumes.getStorageVolumes()).toEqual([
+      {
+        id: 'disk-b',
+        label: 'disk-b',
+        mountPath: '/srv/b',
+        isDefault: true,
+        storageType: 'nas'
+      }
+    ]);
+
+    const singleVolumeModule = loadStorageVolumesModule({
+      STORAGE_VOLUMES: JSON.stringify([
+        { id: 'disk-a', mountPath: '/srv/a', isDefault: false }
+      ])
+    });
+    expect(singleVolumeModule.getDefaultStorageVolume()).toEqual({
+      id: 'disk-a',
+      label: 'disk-a',
+      mountPath: '/srv/a',
+      isDefault: true,
+      storageType: 'nas'
+    });
+  });
 });

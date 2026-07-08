@@ -172,6 +172,20 @@ describe('VaultwardenBridgeService', () => {
     expect((service as any).timeoutMs).toBe(1000);
   });
 
+  it('uses the default prepare mode when none is provided', async () => {
+    const user = makeUser();
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.find.mockReturnValue({
+      sort: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue([])
+      })
+    });
+
+    const result = await service.prepareVaultwardenSyncCsv(USER_ID);
+
+    expect(result.mode).toBe('pending');
+  });
+
   it('ensureProvisionedForUser rejects users without email', async () => {
     userModel.findById.mockReturnValue({ exec: () => Promise.resolve(makeUser({ email: '   ' })) });
 
@@ -714,9 +728,11 @@ describe('VaultwardenBridgeService', () => {
 
   it('covers remaining Vaultwarden helper branches directly', () => {
     expect((service as any).normalizeHeader(' Mot de passe ')).toBe('mot_de_passe');
+    expect((service as any).normalizeHeader(undefined)).toBe('');
     expect((service as any).importedTitleFromUri('https://demo.example/path')).toBe('demo.example');
+    expect((service as any).importedTitleFromUri('mailto:test@example.com')).toBe('mailto:test@example.com');
     expect((service as any).maskEmail('abcdef@example.com')).toBe('ab***@example.com');
-    expect((service as any).toObjectIds([' ', 'bad-id', USER_ID])).toEqual([new Types.ObjectId(USER_ID)]);
+    expect((service as any).toObjectIds([undefined as any, ' ', 'bad-id', USER_ID])).toEqual([new Types.ObjectId(USER_ID)]);
     expect((service as any).toStatusDto(makeUser({ vaultwardenSync: undefined }), 0)).toEqual(
       expect.objectContaining({
         provisionStatus: 'never'
@@ -731,6 +747,11 @@ describe('VaultwardenBridgeService', () => {
         provisionStatus: 'disabled'
       })
     );
+    expect((service as any).normalizeBaseUrl(undefined)).toBe('');
+    vaultService.decryptStoredValue.mockImplementationOnce(() => {
+      throw new Error('bad cipher');
+    });
+    expect((service as any).decryptDisplayField(undefined, 'enc', 'iv', 'tag')).toBe('');
   });
 
   it('skips pull rows without a sync key and ignores blank CSV rows', async () => {
