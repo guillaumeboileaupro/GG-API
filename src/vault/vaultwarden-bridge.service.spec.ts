@@ -163,6 +163,15 @@ describe('VaultwardenBridgeService', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('offline as string'));
   });
 
+  it('falls back to the default base url and clamps tiny timeouts', () => {
+    appConfig.vaultwardenBaseUrl = '';
+    appConfig.vaultwardenSyncTimeoutMs = 10;
+    service = createService();
+
+    expect((service as any).baseUrl).toBe('http://vaultwarden');
+    expect((service as any).timeoutMs).toBe(1000);
+  });
+
   it('ensureProvisionedForUser rejects users without email', async () => {
     userModel.findById.mockReturnValue({ exec: () => Promise.resolve(makeUser({ email: '   ' })) });
 
@@ -653,6 +662,35 @@ describe('VaultwardenBridgeService', () => {
     );
   });
 
+  it('lowercases user emails during provisioning and keeps a previous provisioned flag when an invite fails', async () => {
+    const user = makeUser({
+      email: ' User@Example.COM ',
+      vaultwardenSync: {
+        provisioned: true,
+        provisionStatus: 'success'
+      }
+    });
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.countDocuments.mockReturnValue({ exec: () => Promise.resolve(1) });
+    jest.spyOn(service as any, 'inviteVaultwardenUser').mockResolvedValue({
+      ok: false,
+      alreadyExists: false,
+      statusCode: 500,
+      message: 'denied'
+    });
+
+    const result = await service.ensureProvisionedForUser(USER_ID, 'login');
+
+    expect((service as any).inviteVaultwardenUser).toHaveBeenCalledWith('user@example.com');
+    expect(result.provisioned).toBe(true);
+    expect(result.userEmail).toBe(' User@Example.COM ');
+    expect(securityEvents.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('user@example.com')
+      })
+    );
+  });
+
   it('covers private display and formatting helpers', () => {
     vaultService.decryptStoredValue.mockImplementationOnce(() => {
       throw new Error('bad cipher');
@@ -672,6 +710,27 @@ describe('VaultwardenBridgeService', () => {
     expect((service as any).maskEmail('not-an-email')).toBe('unknown');
     expect((service as any).maskEmail('a@example.com')).toBe('a*@example.com');
     expect((service as any).importedTitleFromUri('notaurl-but-long')).toBe('notaurl-but-long');
+  });
+
+  it('covers remaining Vaultwarden helper branches directly', () => {
+    expect((service as any).normalizeHeader(' Mot de passe ')).toBe('mot_de_passe');
+    expect((service as any).importedTitleFromUri('https://demo.example/path')).toBe('demo.example');
+    expect((service as any).maskEmail('abcdef@example.com')).toBe('ab***@example.com');
+    expect((service as any).toObjectIds([' ', 'bad-id', USER_ID])).toEqual([new Types.ObjectId(USER_ID)]);
+    expect((service as any).toStatusDto(makeUser({ vaultwardenSync: undefined }), 0)).toEqual(
+      expect.objectContaining({
+        provisionStatus: 'never'
+      })
+    );
+
+    appConfig.vaultwardenSyncEnabled = false;
+    appConfig.vaultwardenSyncAutoProvision = false;
+    service = createService();
+    expect((service as any).toStatusDto(makeUser({ vaultwardenSync: undefined }), 0)).toEqual(
+      expect.objectContaining({
+        provisionStatus: 'disabled'
+      })
+    );
   });
 
   it('skips pull rows without a sync key and ignores blank CSV rows', async () => {
@@ -716,6 +775,41 @@ describe('VaultwardenBridgeService', () => {
         username: '',
         password: 'secret',
         uri: 'https://example.com',
+        notes: ''
+      }
+    ]);
+  });
+
+  it('normalizes invalid prepare modes and parses CSV files with a blank first line', async () => {
+    const user = makeUser({
+      vaultwardenSync: {
+        provisioned: true,
+        provisionStatus: 'success'
+      }
+    });
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.find.mockReturnValue({
+      sort: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue([])
+      })
+    });
+
+    const prepared = await service.prepareVaultwardenSyncCsv(USER_ID, 'weird' as any);
+
+    expect(prepared.mode).toBe('pending');
+
+    const parsed = (service as any).parseVaultwardenCsv([
+      '',
+      'name,login_password',
+      'Site,secret'
+    ].join('\n'));
+    expect(parsed.rows).toEqual([
+      {
+        type: 'login',
+        title: 'Site',
+        username: '',
+        password: 'secret',
+        uri: '',
         notes: ''
       }
     ]);

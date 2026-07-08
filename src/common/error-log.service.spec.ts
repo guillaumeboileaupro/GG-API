@@ -80,6 +80,16 @@ describe('ErrorLogService', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Unable to append error log line'));
   });
 
+  it('logs non-Error append failures without throwing', async () => {
+    const warnSpy = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(fs.promises, 'appendFile').mockRejectedValue('disk full as string');
+
+    service.append({ source: 'process', message: 'boom' });
+    await (service as any).writeQueue;
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('disk full as string'));
+  });
+
   it('reads back parsed entries and skips invalid lines', async () => {
     fs.mkdirSync(path.dirname(primaryFile), { recursive: true });
     fs.writeFileSync(
@@ -129,6 +139,32 @@ describe('ErrorLogService', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Unable to read error logs file'));
   });
 
+  it('logs non-Error read failures and returns an empty list', async () => {
+    jest.doMock('fs', () => {
+      const actual = jest.requireActual('fs');
+      return {
+        ...actual,
+        existsSync: jest.fn((target: fs.PathLike) => String(target) === primaryFile),
+        readFileSync: jest.fn(() => {
+          throw 'bad read as string';
+        })
+      };
+    });
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const { ErrorLogService: IsolatedErrorLogService } = await import('./error-log.service');
+        const isolatedService = new IsolatedErrorLogService();
+        const warnSpy = jest.spyOn((isolatedService as any).logger, 'warn').mockImplementation(() => undefined);
+
+        expect(isolatedService.readAll()).toEqual({ logFile: primaryFile, items: [] });
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('bad read as string'));
+      });
+    } finally {
+      jest.dontMock('fs');
+    }
+  });
+
   it('prefers existing writable files and falls back to creatable paths', () => {
     fs.mkdirSync(path.dirname(primaryFile), { recursive: true });
     fs.writeFileSync(primaryFile, '', 'utf8');
@@ -136,6 +172,14 @@ describe('ErrorLogService', () => {
     expect((service as any).resolveLogFilePath()).toBe(primaryFile);
     expect((service as any).resolveMirrorLogFilePath(primaryFile)).toBe(mirrorFile);
     expect((service as any).resolveMirrorLogFilePath(mirrorFile)).not.toBe(mirrorFile);
+  });
+
+  it('returns no mirror path when no writable mirror candidate exists', () => {
+    const canWriteSpy = jest.spyOn(service as any, 'canWritePath').mockReturnValue(false);
+
+    expect((service as any).resolveMirrorLogFilePath(primaryFile)).toBeNull();
+
+    canWriteSpy.mockRestore();
   });
 
   it('falls back to existing non-writable paths and handles unwritable parent chains', () => {
@@ -194,5 +238,10 @@ describe('ErrorLogService', () => {
     );
     expect(parsed.statusCode).toBeUndefined();
     expect((service as any).withOptionalNumber('statusCode', Number.NaN)).toEqual({});
+  });
+
+  it('truncates oversized strings and drops empty optional fields', () => {
+    expect((service as any).normalizeString('  abcdef  ', 3)).toBe('abc');
+    expect((service as any).withOptional('message', '   ', 10)).toEqual({});
   });
 });
