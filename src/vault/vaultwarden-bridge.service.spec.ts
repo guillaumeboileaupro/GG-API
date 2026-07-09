@@ -163,6 +163,24 @@ describe('VaultwardenBridgeService', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('offline as string'));
   });
 
+  it('redacts tokens and secrets from auto-provision warning logs', async () => {
+    const warnSpy = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+    jest
+      .spyOn(service, 'ensureProvisionedForUser')
+      .mockRejectedValueOnce(new Error('Bearer abc123 access_token=def456 refresh_token=ghi789 password=hunter2'));
+
+    await expect(service.autoProvisionUser(USER_ID, 'login')).resolves.toBeUndefined();
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Bearer [redacted]'));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('access_token=[redacted]'));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('refresh_token=[redacted]'));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('password=[redacted]'));
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('abc123'));
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('def456'));
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('ghi789'));
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('hunter2'));
+  });
+
   it('falls back to the default base url and clamps tiny timeouts', () => {
     appConfig.vaultwardenBaseUrl = '';
     appConfig.vaultwardenSyncTimeoutMs = 10;
@@ -635,6 +653,14 @@ describe('VaultwardenBridgeService', () => {
       message: 'Vaultwarden invite request failed: offline as string'
     });
 
+    fetchMock.mockRejectedValueOnce(new Error('Bearer abc123 access_token=def456 refresh_token=ghi789 password=hunter2'));
+    await expect((service as any).inviteVaultwardenUser('user@example.com')).resolves.toMatchObject({
+      ok: false,
+      statusCode: 0,
+      message:
+        'Vaultwarden invite request failed: Bearer [redacted] access_token=[redacted] refresh_token=[redacted] password=[redacted]'
+    });
+
     appConfig.vaultwardenBaseUrl = '   ';
     service = createService();
     await expect((service as any).inviteVaultwardenUser('user@example.com')).resolves.toMatchObject({
@@ -674,6 +700,32 @@ describe('VaultwardenBridgeService', () => {
         type: 'vaultwarden_user_provision_failed'
       })
     );
+  });
+
+  it('stores a redacted provision failure message for later manual sync errors', async () => {
+    const user = makeUser({
+      vaultwardenSync: {
+        provisioned: false,
+        provisionStatus: 'error'
+      }
+    });
+    userModel.findById.mockReturnValue({ exec: () => Promise.resolve(user) });
+    vaultEntryModel.countDocuments.mockReturnValue({ exec: () => Promise.resolve(0) });
+    jest.spyOn(service as any, 'inviteVaultwardenUser').mockResolvedValue({
+      ok: false,
+      alreadyExists: false,
+      statusCode: 503,
+      message: 'Bearer abc123 access_token=def456 refresh_token=ghi789 password=hunter2'
+    });
+
+    const result = await service.ensureProvisionedForUser(USER_ID);
+
+    expect(result.lastProvisionMessage).toContain('Bearer [redacted]');
+    expect(result.lastProvisionMessage).toContain('access_token=[redacted]');
+    expect(result.lastProvisionMessage).not.toContain('abc123');
+    expect(result.lastProvisionMessage).not.toContain('def456');
+    expect(result.lastProvisionMessage).not.toContain('ghi789');
+    expect(result.lastProvisionMessage).not.toContain('hunter2');
   });
 
   it('lowercases user emails during provisioning and keeps a previous provisioned flag when an invite fails', async () => {

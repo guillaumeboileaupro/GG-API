@@ -176,6 +176,32 @@ describe('GoogleMailAuthService', () => {
     await expect(service.handleCallback('code', state)).rejects.toThrow(new BadRequestException('Unexpected OAuth scope granted'));
   });
 
+  it('logs callback failures without leaking OAuth tokens', async () => {
+    const warnSpy = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+    const authUrl = await service.createAuthUrl('507f1f77bcf86cd799439011');
+    const state = new URL(authUrl).searchParams.get('state') as string;
+
+    stateStore.consumeJson.mockResolvedValueOnce({
+      ownerId: '507f1f77bcf86cd799439011',
+      codeVerifier: 'verifier',
+      issuedAt: Date.now()
+    });
+    oauthGetToken.mockResolvedValueOnce({
+      tokens: {
+        refresh_token: 'refresh-secret-token',
+        expiry_date: Date.now() + 3600_000,
+        scope: 'openid https://www.googleapis.com/auth/gmail.readonly'
+      }
+    });
+
+    await expect(service.handleCallback('code', state)).rejects.toThrow(new BadRequestException('Missing access token'));
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      'Google callback failed: missing access token owner=507f1f77bcf86cd799439011'
+    );
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('refresh-secret-token'));
+  });
+
   it('creates a new encrypted token record on successful callback', async () => {
     const authUrl = await service.createAuthUrl('507f1f77bcf86cd799439011');
     const state = new URL(authUrl).searchParams.get('state') as string;
