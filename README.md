@@ -38,6 +38,12 @@ Couverture:
 npm run test:cov
 ```
 
+La couverture est volontairement progressive :
+
+- elle cible d'abord les fichiers exécutables critiques (`service`, `controller`, `guard`, `strategy`, `middleware` et quelques utilitaires `common`) ;
+- elle exclut `dto`, `schema`, `module` et `spec` pour éviter un rapport bruité dès la première étape ;
+- le périmètre pourra être élargi ensuite quand les prochains lots seront couverts.
+
 Exécution ciblée d'un spec:
 
 ```bash
