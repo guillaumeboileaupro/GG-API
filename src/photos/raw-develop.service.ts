@@ -8,7 +8,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { promises as fs } from 'fs';
 import { Readable } from 'stream';
-import * as sharp from 'sharp';
+import sharp, { type PngOptions } from 'sharp';
 import { PhotosService } from './photos.service';
 import {
   RawDevelopSettings,
@@ -27,7 +27,7 @@ import {
 import { RawPreset, RawPresetDocument } from './schemas/raw-preset.schema';
 
 const RAW_EXPORT_JPEG_DEFAULT_QUALITY = 97;
-const RAW_LOSSLESS_PNG_OPTIONS: sharp.PngOptions = {
+const RAW_LOSSLESS_PNG_OPTIONS: PngOptions = {
   compressionLevel: 0,
   progressive: false
 };
