@@ -77,7 +77,7 @@ export class VaultwardenBridgeService {
     try {
       await this.ensureProvisionedForUser(userId, trigger);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = this.sanitizeOperationalMessage(error instanceof Error ? error.message : String(error), 220);
       this.logger.warn(`Vaultwarden auto-provision skipped for user=${userId}: ${message}`);
     }
   }
@@ -120,7 +120,7 @@ export class VaultwardenBridgeService {
       provisionStatus: isProvisioned ? 'success' : 'error',
       lastProvisionAttemptAt: now,
       lastProvisionedAt: nextProvisionedAt,
-      lastProvisionMessage: this.limitMessage(invite.message, 220)
+      lastProvisionMessage: this.sanitizeOperationalMessage(invite.message, 220)
     };
     await user.save();
 
@@ -706,12 +706,12 @@ export class VaultwardenBridgeService {
         message: this.limitMessage(`Vaultwarden invite failed (${response.status})`, 160)
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = this.sanitizeOperationalMessage(error instanceof Error ? error.message : String(error), 180);
       return {
         ok: false,
         alreadyExists: false,
         statusCode: 0,
-        message: this.limitMessage(`Vaultwarden invite request failed: ${message}`, 180)
+        message: this.sanitizeOperationalMessage(`Vaultwarden invite request failed: ${message}`, 180)
       };
     } finally {
       clearTimeout(timeout);
@@ -796,6 +796,17 @@ export class VaultwardenBridgeService {
       return clean;
     }
     return `${clean.slice(0, Math.max(0, maxLength - 3))}...`;
+  }
+
+  private sanitizeOperationalMessage(value: string, maxLength: number): string {
+    const sanitized = (value || '')
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+\b/gi, 'Bearer [redacted]')
+      .replace(/\b(access[_-]?token|refresh[_-]?token|password|secret|token)=([^&\s]+)/gi, '$1=[redacted]')
+      .replace(
+        /(["']?(?:access[_-]?token|refresh[_-]?token|password|secret|token)["']?\s*:\s*["'])[^"']+(["'])/gi,
+        '$1[redacted]$2'
+      );
+    return this.limitMessage(sanitized, maxLength);
   }
 
   private maskEmail(email: string): string {
