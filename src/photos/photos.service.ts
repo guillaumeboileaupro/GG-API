@@ -13,7 +13,7 @@ import {
   UpdatePhotoRequestDto
 } from 'personal-cloud-shared';
 import * as exifParser from 'exif-parser';
-import * as sharp from 'sharp';
+import sharp from 'sharp';
 import { basename, extname, join, relative, sep } from 'path';
 import { resolveStoragePath, resolveThumbnailPath, resolveThumbnailsDir } from '../common/storage-path';
 import { getDefaultStorageVolume, getStorageVolumeById, getStorageVolumes, resolveStorageVolume } from '../common/storage-volumes';
