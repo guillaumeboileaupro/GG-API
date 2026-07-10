@@ -1,5 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { TokenExpiredError } from 'jsonwebtoken';
 import { appConfig } from '../common/config';
 import { AuthController } from './auth.controller';
 
@@ -101,6 +102,18 @@ describe('AuthController', () => {
     const res = makeResponse();
 
     await expect(controller.refresh({}, req, res as any)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(res.clearCookie).toHaveBeenCalledTimes(2);
+  });
+
+  it('refresh clears cookies and rejects expired refresh tokens', async () => {
+    jwtService.verify.mockImplementation(() => {
+      throw new TokenExpiredError('jwt expired', new Date('2026-07-10T00:00:00.000Z'));
+    });
+    const req = { headers: { authorization: 'Bearer expired-refresh' }, cookies: {} } as any;
+    const res = makeResponse();
+
+    await expect(controller.refresh({}, req, res as any)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(authService.refresh).not.toHaveBeenCalled();
     expect(res.clearCookie).toHaveBeenCalledTimes(2);
   });
 
