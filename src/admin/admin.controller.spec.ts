@@ -1,4 +1,4 @@
-import { BadRequestException, StreamableFile } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, StreamableFile } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { AdminController } from './admin.controller';
 import { AdminOnlyGuard } from '../common/admin.guard';
@@ -110,6 +110,66 @@ describe('AdminController', () => {
     expect(groups.remove).toHaveBeenCalledWith('group-1');
     expect(acl.remove).toHaveBeenCalledWith('acl-1');
     expect(groups.create).toHaveBeenCalledWith('admin-1', { name: 'Ops' });
+  });
+
+  it('preserves service exceptions on admin mutations', async () => {
+    users.remove.mockRejectedValue(new NotFoundException('User not found'));
+    groups.create.mockRejectedValue(new ConflictException('Group name already exists'));
+
+    await expect(controller.deleteUser('missing-user')).rejects.toThrow('User not found');
+    await expect(controller.createGroup({ userId: 'admin-1' }, { name: 'Ops' } as any)).rejects.toThrow(
+      'Group name already exists'
+    );
+  });
+
+  it('maps ACL responses to safe DTOs only', async () => {
+    const aclDoc = {
+      _id: { toString: () => 'acl-1' },
+      targetType: 'file',
+      targetId: 'target-1',
+      subjectType: 'group',
+      subjectId: 'group-1',
+      permission: 'read',
+      createdAt: new Date('2026-07-10T08:00:00.000Z'),
+      secret: 'should-not-leak',
+      internalNote: 'hidden'
+    };
+    acl.list.mockResolvedValue([aclDoc]);
+    acl.create.mockResolvedValue(aclDoc);
+    acl.update.mockResolvedValue({
+      ...aclDoc,
+      permission: 'write'
+    });
+
+    await expect(controller.listAcl()).resolves.toEqual([
+      {
+        id: 'acl-1',
+        targetType: 'file',
+        targetId: 'target-1',
+        subjectType: 'group',
+        subjectId: 'group-1',
+        permission: 'read',
+        createdAt: '2026-07-10T08:00:00.000Z'
+      }
+    ]);
+    await expect(controller.createAcl({ permission: 'read' } as any)).resolves.toEqual({
+      id: 'acl-1',
+      targetType: 'file',
+      targetId: 'target-1',
+      subjectType: 'group',
+      subjectId: 'group-1',
+      permission: 'read',
+      createdAt: '2026-07-10T08:00:00.000Z'
+    });
+    await expect(controller.updateAcl('acl-1', { permission: 'write' } as any)).resolves.toEqual({
+      id: 'acl-1',
+      targetType: 'file',
+      targetId: 'target-1',
+      subjectType: 'group',
+      subjectId: 'group-1',
+      permission: 'write',
+      createdAt: '2026-07-10T08:00:00.000Z'
+    });
   });
 
   it('rejects inverted export date ranges and sanitizes make-log export headers', async () => {
