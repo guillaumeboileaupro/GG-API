@@ -6,6 +6,7 @@ type AnyObj = Record<string, any>;
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const ENTRY_ID = '507f1f77bcf86cd799439012';
+const OTHER_USER_ID = '507f1f77bcf86cd799439099';
 
 const makeVaultDoc = (overrides: AnyObj = {}) => {
   const doc: AnyObj = {
@@ -266,6 +267,40 @@ describe('VaultService', () => {
       password: 'Sup3r$ecret'
     });
     await expect(service.getEntrySecret(USER_ID, ENTRY_ID)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('prevents cross-user access to vault entry secrets, updates and deletions', async () => {
+    vaultModel.findOne
+      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce({
+        lean: jest.fn().mockResolvedValue(null)
+      });
+    vaultModel.deleteOne.mockResolvedValueOnce({ deletedCount: 0 });
+
+    await expect(service.updateEntry(OTHER_USER_ID, ENTRY_ID, { title: 'Hacked' } as any)).rejects.toBeInstanceOf(
+      NotFoundException
+    );
+    await expect(service.getEntrySecret(OTHER_USER_ID, ENTRY_ID)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.deleteEntry(OTHER_USER_ID, ENTRY_ID)).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(vaultModel.findOne).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        _id: expect.any(Types.ObjectId),
+        userId: new Types.ObjectId(OTHER_USER_ID)
+      })
+    );
+    expect(vaultModel.findOne).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        _id: expect.any(Types.ObjectId),
+        userId: new Types.ObjectId(OTHER_USER_ID)
+      })
+    );
+    expect(vaultModel.deleteOne).toHaveBeenCalledWith({
+      _id: expect.any(Types.ObjectId),
+      userId: new Types.ObjectId(OTHER_USER_ID)
+    });
   });
 
   it('getPasswordChecks scores passwords, detects reuse and marks undecryptable entries unavailable', async () => {

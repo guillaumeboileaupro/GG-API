@@ -672,6 +672,25 @@ describe('VaultwardenBridgeService', () => {
     (global as any).fetch = originalFetch;
   });
 
+  it('returns a sanitized timeout-like result when the Vaultwarden invite request fails', async () => {
+    const fetchMock = jest.fn().mockRejectedValueOnce(new Error('request timed out'));
+    const originalFetch = global.fetch;
+    (global as any).fetch = fetchMock;
+    appConfig.vaultwardenSyncTimeoutMs = 25;
+    service = createService();
+
+    try {
+      await expect((service as any).inviteVaultwardenUser('user@example.com')).resolves.toMatchObject({
+        ok: false,
+        alreadyExists: false,
+        statusCode: 0,
+        message: 'Vaultwarden invite request failed: request timed out'
+      });
+    } finally {
+      (global as any).fetch = originalFetch;
+    }
+  });
+
   it('preserves the previous provisioned timestamp on provisioning failures', async () => {
     const previousProvisionedAt = new Date('2024-01-10T00:00:00.000Z');
     const user = makeUser({
