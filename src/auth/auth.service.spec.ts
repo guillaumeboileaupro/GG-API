@@ -227,42 +227,60 @@ describe('AuthService', () => {
     expect(sessionModel.create).not.toHaveBeenCalled();
   });
 
-  it('register returns session for existing user with correct password', async () => {
+  it('register rejects existing user even with correct password', async () => {
     const existing = makeUser();
     (usersService.findByEmail as jest.Mock).mockResolvedValue(existing);
-    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-    (jwtService.sign as jest.Mock).mockReturnValueOnce('access').mockReturnValueOnce('refresh');
-    (refreshModel.create as jest.Mock).mockResolvedValue(undefined);
-    (sessionModel.create as jest.Mock).mockResolvedValue(undefined);
 
-    const result = await service.register({
-      email: existing.email,
-      password: 'secret',
-      displayName: 'Ignored'
-    });
+    await expect(
+      service.register({
+        email: existing.email,
+        password: 'secret',
+        displayName: 'Ignored'
+      })
+    ).rejects.toBeInstanceOf(ConflictException);
 
-    expect(result.token.accessToken).toBe('access');
     expect(usersService.create).not.toHaveBeenCalled();
+    expect(refreshModel.create).not.toHaveBeenCalled();
+    expect(sessionModel.create).not.toHaveBeenCalled();
   });
 
-  it('register throws Conflict when email exists but password mismatches', async () => {
+  it('register throws Conflict when email exists and password mismatches', async () => {
     const existing = makeUser();
     (usersService.findByEmail as jest.Mock).mockResolvedValue(existing);
-    (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
     await expect(
       service.register({ email: existing.email, password: 'bad', displayName: 'x' })
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('register blocks existing inactive users even when password matches', async () => {
+  it('register rejects existing inactive users without issuing a session', async () => {
     const existing = makeUser({ isActive: false });
     (usersService.findByEmail as jest.Mock).mockResolvedValue(existing);
-    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
     await expect(
       service.register({ email: existing.email, password: 'secret', displayName: 'x' })
-    ).rejects.toThrow('Account pending admin approval');
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    expect(refreshModel.create).not.toHaveBeenCalled();
+    expect(sessionModel.create).not.toHaveBeenCalled();
+  });
+
+  it('register cannot be used to bypass admin MFA requirements', async () => {
+    appConfig.requireAdminMfa = true;
+    const existing = makeUser({
+      email: 'admin@example.com',
+      role: 'admin',
+      mfaEnabled: false
+    });
+    (usersService.findByEmail as jest.Mock).mockResolvedValue(existing);
+
+    await expect(
+      service.register({ email: existing.email, password: 'secret', displayName: 'Admin' })
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    expect(jwtService.sign).not.toHaveBeenCalled();
+    expect(refreshModel.create).not.toHaveBeenCalled();
+    expect(sessionModel.create).not.toHaveBeenCalled();
   });
 
   it('login throws Unauthorized on invalid credentials', async () => {

@@ -89,15 +89,7 @@ export class AuthService implements OnModuleInit {
   async register(payload: RegisterPayload, meta?: { userAgent?: string; ip?: string; requestId?: string }): Promise<AuthSessionDto> {
     const existingUser = await this.usersService.findByEmail(payload.email);
     if (existingUser) {
-      // Si l'utilisateur existe déjà et que le mot de passe correspond, on renvoie simplement une session.
-      const match = await this.safePasswordCompare(payload.password, existingUser.passwordHash);
-      if (!match) {
-        throw new ConflictException('Email already in use');
-      }
-      if (existingUser.isActive === false) {
-        throw new UnauthorizedException('Account pending admin approval');
-      }
-      return this.buildAuthResponse(existingUser, meta);
+      throw new ConflictException('Email already in use');
     }
     const passwordHash = await bcrypt.hash(payload.password, 10);
     const created = await this.usersService.create({
