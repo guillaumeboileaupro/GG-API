@@ -85,6 +85,10 @@ function sessionDocument(): CvAgentSessionDocument {
   } as unknown as CvAgentSessionDocument;
 }
 
+function removeLegacyMessages(session: CvAgentSessionDocument): void {
+  delete (session as unknown as { messages?: unknown }).messages;
+}
+
 describe('CvAgentService legacy fallbacks', () => {
   let application: CvApplicationDocument;
   let session: CvAgentSessionDocument;
@@ -144,11 +148,11 @@ describe('CvAgentService legacy fallbacks', () => {
     await service.chat(userId, { message: 'Hello' });
     expect(generator.chat).toHaveBeenCalledWith(expect.objectContaining({ profile: {}, messages: [expect.objectContaining({ content: 'Hello' })] }));
 
-    session.messages = undefined;
+    removeLegacyMessages(session);
     await service.analyze(userId, { company: 'Company', role: 'Role', offerText: 'x'.repeat(60) });
     expect(generator.analyze).toHaveBeenLastCalledWith(expect.objectContaining({ profile: {}, messages: [] }));
 
-    session.messages = undefined;
+    removeLegacyMessages(session);
     await service.answer(userId, applicationId, { answers: [{ question: 'Q', answer: 'A' }] });
     expect(generator.analyze).toHaveBeenLastCalledWith(expect.objectContaining({
       messages: [],
@@ -159,7 +163,7 @@ describe('CvAgentService legacy fallbacks', () => {
   it('covers both public-profile context fallbacks for a legacy session', async () => {
     await expect(service.proposePublicProfile(userId, {})).rejects.toBeInstanceOf(BadRequestException);
 
-    session.messages = undefined;
+    removeLegacyMessages(session);
     await service.proposePublicProfile(userId, { instruction: 'Update' });
     expect(generator.proposePublicProfile).toHaveBeenCalledWith(expect.objectContaining({
       profile: {},
@@ -169,7 +173,7 @@ describe('CvAgentService legacy fallbacks', () => {
   });
 
   it('falls back to French, stored includeLetter and an empty conversation during generation', async () => {
-    session.messages = undefined;
+    removeLegacyMessages(session);
     const result = await service.generate(userId, applicationId, {});
     expect(generator.generate).toHaveBeenCalledWith(expect.objectContaining({
       profile: {},
