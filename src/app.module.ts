@@ -22,6 +22,7 @@ import { MonitoringModule } from './monitoring/monitoring.module';
 import { StorageModule } from './storage/storage.module';
 import { AdminModule } from './admin/admin.module';
 import { CvModule } from './cv/cv.module';
+import { CvAgentModule } from './cv-agent/cv-agent.module';
 import { FilesModule } from './files/files.module';
 import { ContactsModule } from './contacts/contacts.module';
 import { PublicContactModule } from './public-contact/public-contact.module';
@@ -51,6 +52,7 @@ import { VaultModule } from './vault/vault.module';
     StorageModule,
     AdminModule,
     CvModule,
+    CvAgentModule,
     FilesModule,
     ContactsModule,
     PublicContactModule,
