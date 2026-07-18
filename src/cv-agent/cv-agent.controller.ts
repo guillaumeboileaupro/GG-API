@@ -5,9 +5,12 @@ import { AdminOnlyGuard } from '../common/admin.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { CvAgentService } from './cv-agent.service';
 import {
+  AnalyzeCvApplicationDto,
+  AnswerCvApplicationDto,
   ChatCvAgentDto,
   GenerateCvApplicationDto,
   ProposePublicCvProfileDto,
+  ReviseCvApplicationDto,
   UpdateCvApplicationDto
 } from './dto/cv-application.dto';
 
@@ -18,16 +21,18 @@ import {
 export class CvAgentController {
   constructor(private readonly cvAgentService: CvAgentService) {}
 
+  @Get('models')
+  models() {
+    return this.cvAgentService.models();
+  }
+
   @Get('session')
   getSession(@CurrentUser() user: { userId: string }) {
     return this.cvAgentService.getSession(user.userId);
   }
 
   @Post('chat')
-  chat(
-    @CurrentUser() user: { userId: string },
-    @Body() body: ChatCvAgentDto
-  ) {
+  chat(@CurrentUser() user: { userId: string }, @Body() body: ChatCvAgentDto) {
     return this.cvAgentService.chat(user.userId, body);
   }
 
@@ -54,12 +59,39 @@ export class CvAgentController {
     return this.cvAgentService.list(user.userId);
   }
 
-  @Post('generate')
+  @Post('analyze')
+  analyze(
+    @CurrentUser() user: { userId: string },
+    @Body() body: AnalyzeCvApplicationDto
+  ) {
+    return this.cvAgentService.analyze(user.userId, body);
+  }
+
+  @Post(':id/answers')
+  answer(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Body() body: AnswerCvApplicationDto
+  ) {
+    return this.cvAgentService.answer(user.userId, id, body);
+  }
+
+  @Post(':id/generate')
   generate(
     @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
     @Body() body: GenerateCvApplicationDto
   ) {
-    return this.cvAgentService.generate(user.userId, body);
+    return this.cvAgentService.generate(user.userId, id, body);
+  }
+
+  @Post(':id/revise')
+  revise(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string,
+    @Body() body: ReviseCvApplicationDto
+  ) {
+    return this.cvAgentService.revise(user.userId, id, body);
   }
 
   @Get(':id/download/cv')
