@@ -1,8 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { CvService } from '../cv/cv.service';
-import { CvAgentClientService, CvAgentRemoteRun } from './cv-agent-client.service';
 import {
   AnalyzeCvApplicationDto,
   AnswerCvApplicationDto,
@@ -12,8 +12,19 @@ import {
   ReviseCvApplicationDto,
   UpdateCvApplicationDto
 } from './dto/cv-application.dto';
+import {
+  CvAgentAnswer,
+  CvAgentDraft,
+  CvAgentGeneratorService
+} from './cv-agent-generator.service';
+import { CvAgentDocumentKind, CvAgentLatexService } from './cv-agent-latex.service';
+import { CvAgentRendererService } from './cv-agent-renderer.service';
 import { CvApplication, CvApplicationDocument } from './schemas/cv-application.schema';
-import { CvAgentSession, CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
+import {
+  CvAgentChatMessage,
+  CvAgentSession,
+  CvAgentSessionDocument
+} from './schemas/cv-agent-session.schema';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -25,11 +36,13 @@ export class CvAgentService {
     @InjectModel(CvAgentSession.name)
     private readonly sessions: Model<CvAgentSessionDocument>,
     private readonly cvService: CvService,
-    private readonly client: CvAgentClientService
+    private readonly generator: CvAgentGeneratorService,
+    private readonly renderer: CvAgentRendererService,
+    private readonly latex: CvAgentLatexService
   ) {}
 
   models() {
-    return this.client.models();
+    return this.generator.models();
   }
 
   async list(userId: string) {
@@ -42,57 +55,78 @@ export class CvAgentService {
   }
 
   async getSession(userId: string) {
-    const [remote, session] = await Promise.all([this.client.session(), this.sessionDocument(userId)]);
-    return this.serializeSession(remote.messages, session);
+    return this.serializeSession(await this.sessionDocument(userId));
   }
 
   async chat(userId: string, input: ChatCvAgentDto) {
-    const [remote, session] = await Promise.all([
-      this.client.chat(input.message.trim(), input.selector?.trim(), input.runId?.trim()),
-      this.sessionDocument(userId)
-    ]);
-    return this.serializeSession(remote.messages, session);
+    const session = await this.sessionDocument(userId);
+    const profile = await this.profile(userId);
+    const userMessage: CvAgentChatMessage = {
+      role: 'user',
+      content: input.message.trim(),
+      createdAt: new Date().toISOString()
+    };
+    const history = [...(session.messages || []), userMessage].slice(-100);
+    const reply = await this.generator.chat({
+      profile,
+      messages: history,
+      selector: input.selector?.trim()
+    });
+    session.messages = [
+      ...history,
+      { role: 'assistant', content: reply.answer, createdAt: new Date().toISOString() }
+    ].slice(-100);
+    session.markModified('messages');
+    await session.save();
+    return this.serializeSession(session);
   }
 
   async clearSession(userId: string) {
-    const [remote, session] = await Promise.all([this.client.clearSession(), this.sessionDocument(userId)]);
+    const session = await this.sessionDocument(userId);
+    session.messages = [];
     session.pendingPublicProfile = null;
     session.pendingPublicProfileSummary = '';
+    session.markModified('messages');
     session.markModified('pendingPublicProfile');
     await session.save();
-    return this.serializeSession(remote.messages, session);
+    return this.serializeSession(session);
   }
 
   async analyze(userId: string, input: AnalyzeCvApplicationDto) {
-    const remote = await this.client.analyze({
+    const [profile, session] = await Promise.all([this.profile(userId), this.sessionDocument(userId)]);
+    const result = await this.generator.analyze({
+      profile,
+      messages: session.messages || [],
+      company: input.company.trim(),
+      role: input.role.trim(),
       offerText: input.offerText.trim(),
-      selector: input.selector?.trim(),
-      variant: input.variant?.trim() || 'auto'
+      answers: [],
+      selector: input.selector?.trim()
     });
-    const parsedCompany = this.asString(remote.job.company);
-    const parsedRole = this.asString(remote.job.title);
     const document = await this.applications.create({
       userId: this.objectId(userId),
-      agentRunId: remote.run_id,
-      company: parsedCompany && parsedCompany !== 'unknown' ? parsedCompany : input.company.trim(),
-      role: parsedRole && parsedRole !== 'unknown' ? parsedRole : input.role.trim(),
+      agentRunId: randomUUID(),
+      company: input.company.trim(),
+      role: input.role.trim(),
       offerUrl: input.offerUrl?.trim() || '',
       offerText: input.offerText.trim(),
       cvLang: input.cvLang || 'fr',
       letterLang: input.letterLang || 'fr',
       includeLetter: input.includeLetter ?? true,
-      selector: remote.selector,
-      variant: remote.variant,
+      selector: result.selector,
+      variant: input.variant?.trim() || 'auto',
       status: 'draft',
-      llmModel: remote.selector,
-      analysis: this.mapAnalysis(remote),
-      targetedCv: this.mapTargetedCv(remote),
-      questions: this.mapQuestions(remote),
-      coverLetter: this.coverLetter(remote),
+      llmModel: result.selector,
+      analysis: result.analysis,
+      targetedCv: result.targetedCv,
+      questions: result.questions,
+      coverLetter: '',
+      cvTex: '',
+      letterTex: '',
       templateName: 'AltaCV',
-      cvDownloadReady: this.documentReady(remote, 'cv'),
-      letterDownloadReady: this.documentReady(remote, 'letter'),
-      agentSnapshot: remote,
+      cvDownloadReady: false,
+      letterDownloadReady: false,
+      agentSnapshot: { answers: [], draft: null },
       notes: ''
     });
     return this.serialize(document);
@@ -100,83 +134,91 @@ export class CvAgentService {
 
   async answer(userId: string, id: string, input: AnswerCvApplicationDto) {
     const document = await this.findOwned(userId, id);
-    const remote = await this.client.answer(document.agentRunId, {
-      selector: input.selector?.trim() || document.selector,
-      answers: input.answers.map((item) => ({
+    const [profile, session] = await Promise.all([this.profile(userId), this.sessionDocument(userId)]);
+    const snapshot = this.asRecord(document.agentSnapshot);
+    const answers = this.mergeAnswers(
+      this.asAnswers(snapshot.answers),
+      input.answers.map((item) => ({
         questionId: item.questionId,
         question: item.question.trim(),
         answer: item.answer.trim()
       }))
+    );
+    const result = await this.generator.analyze({
+      profile,
+      messages: session.messages || [],
+      company: document.company,
+      role: document.role,
+      offerText: document.offerText,
+      answers,
+      selector: input.selector?.trim() || document.selector
     });
-    this.applyRemote(document, remote);
+    document.selector = result.selector;
+    document.llmModel = result.selector;
+    document.analysis = result.analysis;
+    document.targetedCv = result.targetedCv;
+    document.questions = result.questions;
+    document.coverLetter = '';
+    document.cvTex = '';
+    document.letterTex = '';
+    document.cvDownloadReady = false;
+    document.letterDownloadReady = false;
     document.status = 'draft';
+    document.agentSnapshot = { ...snapshot, answers, draft: null };
+    this.markGeneratedFields(document);
     await document.save();
     return this.serialize(document);
   }
 
   async generate(userId: string, id: string, input: GenerateCvApplicationDto) {
     const document = await this.findOwned(userId, id);
-    document.cvLang = input.cvLang || (document.cvLang as 'fr' | 'en') || 'fr';
-    document.letterLang = input.letterLang || (document.letterLang as 'fr' | 'en') || 'fr';
-    document.includeLetter = input.includeLetter ?? document.includeLetter;
-    const remote = await this.client.generate(document.agentRunId, {
-      selector: input.selector?.trim() || document.selector,
-      cvLang: document.cvLang as 'fr' | 'en',
-      includeLetter: document.includeLetter,
-      letterLang: document.letterLang as 'fr' | 'en'
+    return this.generateDocument(userId, document, {
+      selector: input.selector?.trim(),
+      cvLang: input.cvLang,
+      includeLetter: input.includeLetter,
+      letterLang: input.letterLang
     });
-    this.applyRemote(document, remote);
-    document.status = 'generated';
-    await document.save();
-    return this.serialize(document);
   }
 
   async revise(userId: string, id: string, input: ReviseCvApplicationDto) {
     const document = await this.findOwned(userId, id);
-    const cvLang = input.cvLang || (document.cvLang as 'fr' | 'en') || 'fr';
-    const letterLang = input.letterLang || (document.letterLang as 'fr' | 'en') || 'fr';
-    const includeLetter = input.includeLetter ?? document.includeLetter;
-    const remote = await this.client.revise(document.agentRunId, {
-      instruction: input.instruction.trim(),
-      selector: input.selector?.trim() || document.selector,
-      cvLang,
-      includeLetter,
-      letterLang
+    return this.generateDocument(userId, document, {
+      selector: input.selector?.trim(),
+      cvLang: input.cvLang,
+      includeLetter: input.includeLetter,
+      letterLang: input.letterLang,
+      revisionInstruction: input.instruction.trim()
     });
-    document.cvLang = cvLang;
-    document.letterLang = letterLang;
-    document.includeLetter = includeLetter;
-    this.applyRemote(document, remote);
-    document.status = 'generated';
-    await document.save();
-    return this.serialize(document);
   }
 
-  async download(userId: string, id: string, kind: 'cv' | 'letter') {
+  async download(userId: string, id: string, kind: CvAgentDocumentKind) {
     const document = await this.findOwned(userId, id);
-    const ready = kind === 'cv' ? document.cvDownloadReady : document.letterDownloadReady;
-    if (!ready) throw new BadRequestException('cv_agent_document_not_generated');
+    const tex = kind === 'cv' ? document.cvTex : document.letterTex;
+    if (!tex) throw new BadRequestException('cv_agent_document_not_generated');
+    const suffix = kind === 'cv' ? 'CV' : 'lettre';
     return {
-      buffer: await this.client.download(document.agentRunId, kind),
-      filename: `${this.slug(document.company)}-${this.slug(document.role)}-${kind === 'cv' ? 'CV' : 'lettre'}.pdf`
+      buffer: await this.latex.compile(tex, kind),
+      filename: `${this.slug(document.company)}-${this.slug(document.role)}-${suffix}.pdf`
     };
   }
 
   async proposePublicProfile(userId: string, input: ProposePublicCvProfileDto) {
     const session = await this.sessionDocument(userId);
-    const helperProfile = await this.cvService.getHelperProfile(userId);
-    const profile = this.extractProfile(helperProfile);
-    const proposal = await this.client.proposePublicProfile({
-      currentProfile: profile,
-      instruction: input.instruction?.trim() || '',
+    const instruction = input.instruction?.trim() || '';
+    if (!instruction && !(session.messages || []).length) {
+      throw new BadRequestException('cv_agent_public_profile_context_required');
+    }
+    const proposal = await this.generator.proposePublicProfile({
+      profile: await this.profile(userId),
+      messages: session.messages || [],
+      instruction,
       selector: input.selector?.trim()
     });
     session.pendingPublicProfile = proposal.profile;
     session.pendingPublicProfileSummary = proposal.summary;
     session.markModified('pendingPublicProfile');
     await session.save();
-    const remote = await this.client.session();
-    return this.serializeSession(remote.messages, session);
+    return this.serializeSession(session);
   }
 
   async applyPublicProfile(userId: string) {
@@ -207,76 +249,65 @@ export class CvAgentService {
     return { ok: true } as const;
   }
 
-  private applyRemote(document: CvApplicationDocument, remote: CvAgentRemoteRun): void {
-    document.selector = remote.selector;
-    document.variant = remote.variant;
-    document.llmModel = remote.selector;
-    document.analysis = this.mapAnalysis(remote);
-    document.targetedCv = this.mapTargetedCv(remote);
-    document.questions = this.mapQuestions(remote);
-    document.coverLetter = this.coverLetter(remote);
-    document.cvDownloadReady = this.documentReady(remote, 'cv');
-    document.letterDownloadReady = this.documentReady(remote, 'letter');
-    document.agentSnapshot = remote as unknown as Record<string, unknown>;
-    document.markModified('analysis');
-    document.markModified('targetedCv');
-    document.markModified('questions');
-    document.markModified('agentSnapshot');
+  private async generateDocument(
+    userId: string,
+    document: CvApplicationDocument,
+    options: {
+      selector?: string;
+      cvLang?: 'fr' | 'en';
+      includeLetter?: boolean;
+      letterLang?: 'fr' | 'en';
+      revisionInstruction?: string;
+    }
+  ) {
+    const [profile, session] = await Promise.all([this.profile(userId), this.sessionDocument(userId)]);
+    const snapshot = this.asRecord(document.agentSnapshot);
+    const answers = this.asAnswers(snapshot.answers);
+    const cvLang = options.cvLang || (document.cvLang as 'fr' | 'en') || 'fr';
+    const letterLang = options.letterLang || (document.letterLang as 'fr' | 'en') || 'fr';
+    const includeLetter = options.includeLetter ?? document.includeLetter;
+    const previousDraft = this.asDraft(snapshot.draft);
+    const result = await this.generator.generate({
+      profile,
+      messages: session.messages || [],
+      company: document.company,
+      role: document.role,
+      offerText: document.offerText,
+      answers,
+      analysis: document.analysis,
+      cvLang,
+      includeLetter,
+      letterLang,
+      selector: options.selector || document.selector,
+      revisionInstruction: options.revisionInstruction,
+      previousDraft
+    });
+    document.cvLang = cvLang;
+    document.letterLang = letterLang;
+    document.includeLetter = includeLetter;
+    document.selector = result.selector;
+    document.llmModel = result.selector;
+    document.targetedCv = result.targetedCv;
+    document.questions = [];
+    document.coverLetter = result.draft.coverLetterBody;
+    document.cvTex = this.renderer.renderCv(profile, result.draft);
+    document.letterTex = includeLetter
+      ? this.renderer.renderLetter(profile, document.company, document.role, result.draft.coverLetterBody, letterLang)
+      : '';
+    document.cvDownloadReady = true;
+    document.letterDownloadReady = Boolean(document.letterTex);
+    document.status = 'generated';
+    document.agentSnapshot = { ...snapshot, answers, draft: result.draft };
+    this.markGeneratedFields(document);
+    await document.save();
+    return this.serialize(document);
   }
 
-  private mapAnalysis(remote: CvAgentRemoteRun) {
-    const match = remote.match;
-    const brief = remote.brief;
-    return {
-      keywords: this.asStringArray(match.matched_keywords),
-      requiredSkills: this.asStringArray(match.missing_keywords),
-      strengths: this.asStringArray(brief.strengths),
-      gaps: [...this.asStringArray(brief.gaps), ...this.asStringArray(brief.blockers)],
-      recommendations: [
-        this.asString(brief.verdict),
-        this.asString(brief.recommended_positioning),
-        ...this.asStringArray(brief.transferable_skills)
-      ].filter(Boolean)
-    };
-  }
-
-  private mapTargetedCv(remote: CvAgentRemoteRun) {
-    const draft = this.asRecord(remote.draft);
-    const cv = this.asRecord(draft.cv);
-    const skillGroups = this.asRecordArray(cv.skill_groups);
-    const experiences = this.asRecordArray(cv.experiences).map((experience) => ({
-      company: this.asString(experience.source_id),
-      role: this.asString(experience.display_title),
-      bullets: [
-        this.asString(experience.context),
-        this.asString(experience.objective),
-        ...this.asStringArray(experience.bullets)
-      ].filter(Boolean)
-    }));
-    return {
-      title: this.asString(cv.tagline) || this.asString(remote.job.title),
-      summary: this.asString(cv.profile_summary) || this.asString(remote.brief.verdict),
-      skills: skillGroups.flatMap((group) => this.asStringArray(group.skills)),
-      experiences
-    };
-  }
-
-  private mapQuestions(remote: CvAgentRemoteRun) {
-    return remote.questions.map((question) => ({
-      source: question.source,
-      questionId: question.question_id ?? undefined,
-      question: question.question,
-      rationale: question.rationale,
-      requirement: question.requirement ?? undefined
-    }));
-  }
-
-  private coverLetter(remote: CvAgentRemoteRun): string {
-    return this.asString(this.asRecord(remote.draft).cover_letter_body);
-  }
-
-  private documentReady(remote: CvAgentRemoteRun, kind: 'cv' | 'letter'): boolean {
-    return remote.documents.some((document) => document.kind === kind && document.download_ready);
+  private async profile(userId: string): Promise<JsonRecord> {
+    const helperProfile = await this.cvService.getHelperProfile(userId);
+    if (!helperProfile || typeof helperProfile !== 'object' || Array.isArray(helperProfile)) return {};
+    const profile = (helperProfile as JsonRecord).profile;
+    return profile && typeof profile === 'object' && !Array.isArray(profile) ? (profile as JsonRecord) : {};
   }
 
   private async sessionDocument(userId: string): Promise<CvAgentSessionDocument> {
@@ -306,21 +337,43 @@ export class CvAgentService {
     return new Types.ObjectId(value);
   }
 
-  private extractProfile(value: unknown): JsonRecord {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-    const profile = (value as JsonRecord).profile;
-    return profile && typeof profile === 'object' && !Array.isArray(profile) ? (profile as JsonRecord) : {};
+  private mergeAnswers(current: CvAgentAnswer[], incoming: CvAgentAnswer[]): CvAgentAnswer[] {
+    const merged = new Map<string, CvAgentAnswer>();
+    for (const answer of [...current, ...incoming]) {
+      const key = answer.questionId !== undefined ? `id:${answer.questionId}` : `question:${answer.question.toLowerCase()}`;
+      merged.set(key, answer);
+    }
+    return [...merged.values()];
   }
 
-  private serializeSession(
-    messages: Array<{ role: 'user' | 'assistant'; content: string; created_at?: string; createdAt?: string }>,
-    session: CvAgentSessionDocument
-  ) {
+  private asAnswers(value: unknown): CvAgentAnswer[] {
+    if (!Array.isArray(value)) return [];
+    return value.map((item) => this.asRecord(item)).map((item) => ({
+      questionId: typeof item.questionId === 'number' ? item.questionId : undefined,
+      question: typeof item.question === 'string' ? item.question : '',
+      answer: typeof item.answer === 'string' ? item.answer : ''
+    })).filter((item) => item.question && item.answer);
+  }
+
+  private asDraft(value: unknown): CvAgentDraft | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    return value as CvAgentDraft;
+  }
+
+  private asRecord(value: unknown): JsonRecord {
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : {};
+  }
+
+  private markGeneratedFields(document: CvApplicationDocument): void {
+    for (const field of ['analysis', 'targetedCv', 'questions', 'agentSnapshot']) document.markModified(field);
+  }
+
+  private serializeSession(session: CvAgentSessionDocument) {
     return {
-      messages: messages.map((message) => ({
+      messages: (session.messages || []).map((message) => ({
         role: message.role,
         content: message.content,
-        createdAt: message.created_at || message.createdAt || ''
+        createdAt: message.createdAt
       })),
       pendingPublicProfileSummary: session.pendingPublicProfileSummary || '',
       pendingPublicProfile: session.pendingPublicProfile || null
@@ -341,35 +394,19 @@ export class CvAgentService {
       selector: document.selector,
       variant: document.variant,
       status: document.status,
-      engine: 'cv-repository' as const,
+      engine: 'typescript' as const,
       model: document.llmModel || '',
       analysis: document.analysis,
       targetedCv: document.targetedCv,
       questions: document.questions || [],
       coverLetter: document.coverLetter,
       templateName: document.templateName || 'AltaCV',
-      cvDownloadReady: Boolean(document.cvDownloadReady),
-      letterDownloadReady: Boolean(document.letterDownloadReady),
+      cvDownloadReady: Boolean(document.cvTex),
+      letterDownloadReady: Boolean(document.letterTex),
       notes: document.notes || '',
       createdAt: document.createdAt?.toISOString() || '',
       updatedAt: document.updatedAt?.toISOString() || ''
     };
-  }
-
-  private asRecord(value: unknown): JsonRecord {
-    return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : {};
-  }
-
-  private asRecordArray(value: unknown): JsonRecord[] {
-    return Array.isArray(value) ? value.map((item) => this.asRecord(item)).filter((item) => Object.keys(item).length) : [];
-  }
-
-  private asString(value: unknown): string {
-    return typeof value === 'string' ? value.trim() : '';
-  }
-
-  private asStringArray(value: unknown): string[] {
-    return Array.isArray(value) ? value.map((item) => this.asString(item)).filter(Boolean) : [];
   }
 
   private slug(value: string): string {
