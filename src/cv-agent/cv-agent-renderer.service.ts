@@ -1,0 +1,279 @@
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { CvAgentDraft } from './cv-agent-generator.service';
+
+type JsonRecord = Record<string, unknown>;
+
+type SourceExperience = {
+  sourceId: string;
+  company: string;
+  role: string;
+  startDate: string;
+  endDate: string | null;
+  location: string;
+};
+
+const CV_TEMPLATE = String.raw`\documentclass[8pt,a4paper,ragged2e,withhyper]{altacv}
+\geometry{left=1.25cm,right=1.25cm,top=.5cm,bottom=1cm,columnsep=1.2cm}
+\usepackage{paracol}
+\usepackage{fontawesome5}
+\usepackage{hyperref}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[rm]{roboto}
+\usepackage[defaultsans]{lato}
+\renewcommand{\familydefault}{\sfdefault}
+\definecolor{SlateGrey}{HTML}{2E2E2E}
+\definecolor{LightGrey}{HTML}{666666}
+\definecolor{DarkPastelRed}{HTML}{8AC0D9}
+\definecolor{PastelRed}{HTML}{00B0DA}
+\definecolor{GoldenEarth}{HTML}{B4AD0C}
+\colorlet{name}{black}
+\colorlet{tagline}{PastelRed}
+\colorlet{heading}{DarkPastelRed}
+\colorlet{headingrule}{GoldenEarth}
+\colorlet{subheading}{PastelRed}
+\colorlet{accent}{PastelRed}
+\colorlet{emphasis}{SlateGrey}
+\colorlet{body}{LightGrey}
+\renewcommand{\namefont}{\Huge\rmfamily\bfseries}
+\renewcommand{\personalinfofont}{\footnotesize}
+\renewcommand{\cvsectionfont}{\LARGE\rmfamily\bfseries}
+\renewcommand{\cvsubsectionfont}{\large\bfseries}
+\renewcommand{\cvItemMarker}{{\small\textbullet}}
+\renewcommand{\cvRatingMarker}{\faCircle}
+\emergencystretch=3em
+\hfuzz=60pt
+\hbadness=9999
+\sloppy
+\begin{document}
+\name{%%NAME%%}
+\tagline{%%TAGLINE%%}
+\personalinfo{%%PERSONAL_INFO%%}
+\makecvheader
+\vspace{-0.3cm}
+\AtBeginEnvironment{itemize}{\small}
+\columnratio{0.64}
+\begin{paracol}{2}
+\cvsection{Experience}
+%%EXPERIENCE%%
+\switchcolumn
+\cvsection{Profile}
+%%PROFILE%%
+\cvsection{Target Role Fit}
+%%TARGET_FIT%%
+\cvsection{Languages}
+%%LANGUAGES%%
+\cvsection{Education}
+%%EDUCATION%%
+\cvsection{Professional Training}
+%%TRAINING%%
+\end{paracol}
+\cvsection{Projects}
+%%PROJECTS%%
+\cvsection{Compétences clés}
+%%SKILLS%%
+\end{document}
+`;
+
+@Injectable()
+export class CvAgentRendererService {
+  renderCv(profile: JsonRecord, draft: CvAgentDraft): string {
+    const identity = this.asRecord(profile.identity);
+    const sources = this.sourceExperiences(profile);
+    const sourceIndex = new Map(sources.map((source) => [source.sourceId, source]));
+    const replacements: Record<string, string> = {
+      NAME: this.escape(this.asString(identity.fullName) || 'BOILEAU Guillaume'),
+      TAGLINE: this.escape(draft.cv.tagline),
+      PERSONAL_INFO: this.personalInfo(identity),
+      EXPERIENCE: draft.cv.experiences.map((item) => {
+        const source = sourceIndex.get(item.sourceId);
+        if (!source) throw new ServiceUnavailableException('cv_agent_unknown_experience_source');
+        return [
+          `\\cvevent{\\textbf{${this.escape(source.role)}}}{${this.escape(this.employer(item.sourceId, source.company))}}{${this.escape(this.period(source.startDate, source.endDate))}}{${this.escape(source.location)}}`,
+          `\\textbf{Contexte :} ${this.escape(item.context)}`,
+          `\\textbf{Objectif :} ${this.escape(item.objective)}`,
+          this.itemize(item.bullets)
+        ].join('\n\n');
+      }).join('\n\n\\divider\n\n'),
+      PROFILE: [
+        `\\textbf{${this.escape(draft.cv.profileSummary)}}`,
+        this.escape(draft.cv.profilePositioning),
+        this.itemize(draft.cv.profileBullets)
+      ].join('\n\n'),
+      TARGET_FIT: this.itemize(draft.cv.targetRoleFit),
+      LANGUAGES: this.languages(profile),
+      EDUCATION: this.education(profile),
+      TRAINING: this.training(profile),
+      PROJECTS: draft.cv.projects.map((project) => {
+        const source = sourceIndex.get(project.sourceId);
+        if (!source) throw new ServiceUnavailableException('cv_agent_unknown_project_source');
+        return [
+          `\\cvevent{${this.escape(project.title)}}{${this.escape(this.employer(project.sourceId, source.company))}}{${this.escape(this.period(source.startDate, source.endDate))}}{}`,
+          this.escape(project.description),
+          `\\textbf{Rôle :} ${this.escape(project.role)}`,
+          `\\textbf{Compétences mobilisées :} ${this.escape(project.skills)}`
+        ].join('\n\n');
+      }).join('\n\n\\divider\n\n'),
+      SKILLS: draft.cv.skillGroups.map((group) => [
+        `\\cvsubsection{${this.escape(group.title)}}`,
+        '{\\small',
+        group.skills.map((skill) => `\\cvtag{${this.escape(skill)}}`).join('\n'),
+        '}'
+      ].join('\n')).join('\n\n\\divider\\smallskip\n\\vspace{-.3cm}\n\n')
+    };
+
+    let output = CV_TEMPLATE;
+    for (const [key, value] of Object.entries(replacements)) {
+      output = output.replace(`%%${key}%%`, value);
+    }
+    if (/%%[A-Z_]+%%/.test(output)) throw new ServiceUnavailableException('cv_agent_template_incomplete');
+    this.validateSectionOrder(output);
+    return `${output.trim()}\n`;
+  }
+
+  renderLetter(profile: JsonRecord, company: string, role: string, body: string, language: 'fr' | 'en'): string {
+    const identity = this.asRecord(profile.identity);
+    const fullName = this.asString(identity.fullName) || 'Guillaume Boileau';
+    const location = this.asString(identity.location);
+    const email = this.asString(identity.email);
+    const phone = this.asString(identity.phone);
+    const subject = language === 'fr' ? `Candidature — ${role}` : `Application — ${role}`;
+    const greeting = language === 'fr' ? 'Madame, Monsieur,' : 'Dear Hiring Team,';
+    const closing = language === 'fr' ? 'Cordialement,' : 'Sincerely,';
+    const paragraphs = body.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean);
+    return String.raw`\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{lmodern}
+\usepackage{parskip}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+\begin{document}
+\begin{flushright}
+${this.escape(fullName)}\\
+${this.escape(location)}\\
+${email ? `\\href{mailto:${this.escapeUrl(email)}}{${this.escape(email)}}\\` : ''}
+${phone ? `${this.escape(phone)}\\` : ''}
+\end{flushright}
+\vspace{0.5cm}
+\textbf{${this.escape(company)}}\\
+\vspace{0.6cm}
+\textbf{${this.escape(subject)}}
+\vspace{0.6cm}
+
+${this.escape(greeting)}
+
+${paragraphs.map((paragraph) => this.escape(paragraph)).join('\n\n')}
+
+${this.escape(closing)}
+
+${this.escape(fullName)}
+\end{document}
+`;
+  }
+
+  private sourceExperiences(profile: JsonRecord): SourceExperience[] {
+    return this.asRecordArray(profile.experience).map((item, index) => ({
+      sourceId: `experience-${index + 1}`,
+      company: this.asString(item.company),
+      role: this.asString(item.role),
+      startDate: this.asString(item.startDate),
+      endDate: item.endDate === null ? null : this.asString(item.endDate) || null,
+      location: this.asString(item.location)
+    })).filter((item) => item.company || item.role);
+  }
+
+  private personalInfo(identity: JsonRecord): string {
+    const links = this.asRecord(identity.links);
+    const items = [
+      this.asString(identity.email) ? `\\email{${this.escape(this.asString(identity.email))}}` : '',
+      this.asString(identity.phone) ? `\\phone{${this.escape(this.asString(identity.phone))}}` : '',
+      this.asString(identity.location) ? `\\location{${this.escape(this.asString(identity.location))}}` : '',
+      this.asString(links.linkedin) ? `\\linkedin{${this.escapeHandle(this.asString(links.linkedin))}}` : '',
+      this.asString(links.github) ? `\\github{${this.escapeHandle(this.asString(links.github))}}` : ''
+    ].filter(Boolean);
+    return items.join('\n  ');
+  }
+
+  private languages(profile: JsonRecord): string {
+    const skills = this.asRecord(profile.skills);
+    const languages = this.asStringArray(skills.languages);
+    if (!languages.length) return '\\small{Non renseigné}';
+    return languages.slice(0, 6).map((language, index) => `\\cvskill{${this.escape(language)}}{${Math.max(1, 5 - index)}}`).join('\n\\divider\n');
+  }
+
+  private education(profile: JsonRecord): string {
+    const education = this.asRecordArray(profile.education);
+    if (!education.length) return '\\small{Non renseigné}';
+    return education.slice(0, 6).map((item) => {
+      const degree = [this.asString(item.degree), this.asString(item.field)].filter(Boolean).join(' — ');
+      return `\\cvevent{${this.escape(degree)}}{${this.escape(this.asString(item.school))}}{${this.escape(this.period(this.asString(item.startDate), item.endDate === null ? null : this.asString(item.endDate) || null))}}{${this.escape(this.asString(item.location))}}`;
+    }).join('\n\\divider\n');
+  }
+
+  private training(profile: JsonRecord): string {
+    const interests = this.asStringArray(profile.interests);
+    if (!interests.length) return '\\small{Formation professionnelle continue en logiciel, données, IA et systèmes.}';
+    return this.itemize(interests.slice(0, 6));
+  }
+
+  private itemize(items: string[]): string {
+    return ['\\begin{itemize}', ...items.map((item) => `  \\item ${this.escape(item)}`), '\\end{itemize}'].join('\n');
+  }
+
+  private employer(sourceId: string, company: string): string {
+    return /cnes/i.test(sourceId) || /^cnes$/i.test(company.trim()) ? 'CNES' : company;
+  }
+
+  private period(startDate: string, endDate: string | null): string {
+    if (!startDate && !endDate) return '';
+    return `${startDate || ''} à ${endDate || 'aujourd’hui'}`;
+  }
+
+  private escapeHandle(value: string): string {
+    return this.escape(value.replace(/^https?:\/\/(?:www\.)?[^/]+\//i, '').replace(/\/$/, ''));
+  }
+
+  private escapeUrl(value: string): string {
+    return value.replace(/([%#])/g, '\\$1');
+  }
+
+  private escape(value: string): string {
+    const replacements: Record<string, string> = {
+      '\\': '\\textbackslash{}',
+      '&': '\\&',
+      '%': '\\%',
+      '$': '\\$',
+      '#': '\\#',
+      '_': '\\_',
+      '{': '\\{',
+      '}': '\\}',
+      '~': '\\textasciitilde{}',
+      '^': '\\textasciicircum{}'
+    };
+    return value.replace(/[\\&%$#_{}~^]/g, (character) => replacements[character]);
+  }
+
+  private validateSectionOrder(tex: string): void {
+    const order = [...tex.matchAll(/\\cvsection\{([^{}]+)\}/g)].map((match) => match[1]);
+    const expected = ['Experience', 'Profile', 'Target Role Fit', 'Languages', 'Education', 'Professional Training', 'Projects', 'Compétences clés'];
+    if (order.join('|') !== expected.join('|')) throw new ServiceUnavailableException('cv_agent_template_sections_invalid');
+  }
+
+  private asRecord(value: unknown): JsonRecord {
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : {};
+  }
+
+  private asRecordArray(value: unknown): JsonRecord[] {
+    return Array.isArray(value) ? value.map((item) => this.asRecord(item)).filter((item) => Object.keys(item).length > 0) : [];
+  }
+
+  private asString(value: unknown): string {
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  private asStringArray(value: unknown): string[] {
+    return Array.isArray(value) ? value.map((item) => this.asString(item)).filter(Boolean) : [];
+  }
+}
