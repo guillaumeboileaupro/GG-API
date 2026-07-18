@@ -232,7 +232,11 @@ ${this.escape(fullName)}
   }
 
   private escapeHandle(value: string): string {
-    return this.escape(value.replace(/^https?:\/\/(?:www\.)?[^/]+\//i, '').replace(/\/$/, ''));
+    const handle = value
+      .replace(/^https?:\/\/(?:www\.)?[^/]+\//i, '')
+      .replace(/^in\//i, '')
+      .replace(/\/$/, '');
+    return this.escape(handle);
   }
 
   private escapeUrl(value: string): string {
