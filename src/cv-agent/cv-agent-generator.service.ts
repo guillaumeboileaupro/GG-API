@@ -1,10 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import {
   CvAgentAnalysis,
-  CvAgentEngine,
   CvAgentExperience,
   CvAgentTargetedCv
 } from './schemas/cv-application.schema';
+import { CvAgentChatMessage } from './schemas/cv-agent-session.schema';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -14,14 +14,34 @@ type GenerationInput = {
   offerText: string;
   language: string;
   profile: JsonRecord;
+  messages: CvAgentChatMessage[];
+};
+
+type ChatInput = {
+  profile: JsonRecord;
+  messages: CvAgentChatMessage[];
+};
+
+type PublicProfileInput = {
+  profile: JsonRecord;
+  messages: CvAgentChatMessage[];
+  instruction: string;
 };
 
 export type CvAgentGeneration = {
-  engine: CvAgentEngine;
+  engine: 'llm';
   model: string;
   analysis: CvAgentAnalysis;
   targetedCv: CvAgentTargetedCv;
   coverLetter: string;
+  cvTex: string;
+  letterTex: string;
+  templateName: string;
+};
+
+export type CvAgentPublicProfileProposal = {
+  summary: string;
+  profile: JsonRecord;
 };
 
 type OpenAiCompatibleResponse = {
@@ -32,35 +52,113 @@ type OpenAiCompatibleResponse = {
   }>;
 };
 
-const STOP_WORDS = new Set([
-  'avec', 'avoir', 'dans', 'des', 'elle', 'elles', 'entre', 'etre', 'faire', 'leur', 'leurs', 'mais', 'nous',
-  'pour', 'plus', 'sans', 'sera', 'sont', 'sur', 'une', 'vous', 'votre', 'vos', 'aux', 'ces', 'cette', 'comme',
-  'dont', 'ainsi', 'tout', 'tous', 'toutes', 'the', 'and', 'for', 'from', 'into', 'our', 'that', 'this', 'with',
-  'your', 'you', 'are', 'will', 'job', 'role', 'position', 'candidate', 'experience', 'experiences', 'mission',
-  'missions', 'poste', 'profil', 'recherche', 'requis', 'required', 'skills', 'competences'
-]);
+type ProviderConfig = {
+  apiUrl: string;
+  apiKey: string;
+  model: string;
+};
+
+const AGENT_RULES = [
+  'Tu es l’agent CV personnel de Guillaume Boileau.',
+  'Tu apprends uniquement à partir de ses affirmations et corrections explicites présentes dans la conversation.',
+  'Une exigence d’offre ne devient jamais automatiquement une compétence de Guillaume.',
+  'Tu n’inventes aucune expérience, compétence, entreprise, date, diplôme, certification, responsabilité ou résultat.',
+  'Tu utilises l’ensemble du profil général et de la conversation, sans réduire le parcours à une période particulière.',
+  'Tu réponds directement, précisément et sans survente.'
+].join(' ');
+
+const ALTACV_RULES = [
+  'Le CV doit être un document LaTeX complet et autonome utilisant exactement la classe AltaCV avec \\documentclass{altacv}.',
+  'Le template visuel est le template AltaCV que l’agent connaît déjà par les CV historiques de Guillaume.',
+  'Conserve sa logique éditoriale : deux pages maximum, expériences en ordre chronologique inverse, contenu dense mais lisible.',
+  'Le document doit être autonome : aucun \\input, \\include, fichier image, bibliographie ou ressource externe.',
+  'N’utilise aucune commande nécessitant shell-escape.',
+  'cvTex contient uniquement le LaTeX complet, sans balise Markdown.'
+].join(' ');
 
 @Injectable()
 export class CvAgentGeneratorService {
-  async generate(input: GenerationInput): Promise<CvAgentGeneration> {
-    const apiUrl = (process.env.CV_AGENT_API_URL ?? '').trim();
-    const apiKey = (process.env.CV_AGENT_API_KEY ?? '').trim();
-    const model = (process.env.CV_AGENT_MODEL ?? '').trim();
-
-    if (apiUrl && apiKey && model) {
-      const remote = await this.generateWithLlm(input, { apiUrl, apiKey, model });
-      if (remote) return remote;
-    }
-
-    return this.generateLocally(input);
+  async chat(input: ChatInput): Promise<{ answer: string; model: string }> {
+    const result = await this.callJson(
+      [
+        AGENT_RULES,
+        'Poursuis la conversation en tenant compte de tout l’historique.',
+        'Retourne uniquement un JSON strict de la forme {"answer":"..."}.'
+      ].join(' '),
+      {
+        profile: input.profile,
+        conversation: input.messages
+      }
+    );
+    const answer = this.asString(result.payload.answer);
+    if (!answer) throw new ServiceUnavailableException('cv_agent_answer_invalid');
+    return { answer, model: result.model };
   }
 
-  private async generateWithLlm(
-    input: GenerationInput,
-    config: { apiUrl: string; apiKey: string; model: string }
-  ): Promise<CvAgentGeneration | null> {
+  async generate(input: GenerationInput): Promise<CvAgentGeneration> {
+    const result = await this.callJson(
+      [
+        AGENT_RULES,
+        ALTACV_RULES,
+        'Analyse d’abord honnêtement le match entre Guillaume et l’offre.',
+        'Rédige aussi une lettre de motivation adaptée et factuelle.',
+        'letterTex doit être un document LaTeX complet et autonome utilisant la classe letter, article ou altacv.',
+        'coverLetter contient le texte lisible de la lettre sans commandes LaTeX.',
+        'Retourne uniquement un JSON strict avec les clés analysis, targetedCv, coverLetter, cvTex, letterTex et templateName.',
+        'analysis contient keywords, requiredSkills, strengths, gaps et recommendations, sous forme de tableaux de chaînes.',
+        'targetedCv contient title, summary, skills et experiences.',
+        'Chaque expérience contient company, role, startDate, endDate, location et bullets.',
+        'templateName doit valoir AltaCV.'
+      ].join(' '),
+      {
+        company: input.company,
+        role: input.role,
+        language: input.language,
+        offerText: input.offerText,
+        profile: input.profile,
+        conversation: input.messages
+      }
+    );
+
+    const normalized = this.normalizeGeneratedPayload(result.payload, input);
+    if (!normalized) throw new ServiceUnavailableException('cv_agent_generation_invalid');
+    return {
+      engine: 'llm',
+      model: result.model,
+      ...normalized
+    };
+  }
+
+  async proposePublicProfile(input: PublicProfileInput): Promise<CvAgentPublicProfileProposal> {
+    const result = await this.callJson(
+      [
+        AGENT_RULES,
+        'Tu prépares une mise à jour du CV public général de Guillaume.',
+        'Conserve exactement la structure JSON du profil fourni et modifie uniquement les informations justifiées par la conversation ou l’instruction.',
+        'Ne change jamais le style, la structure visuelle ou les routes du site public.',
+        'Retourne uniquement un JSON strict avec summary et profile.',
+        'summary décrit précisément les modifications proposées.',
+        'profile contient le profil général complet après modification.'
+      ].join(' '),
+      {
+        currentProfile: input.profile,
+        conversation: input.messages,
+        instruction: input.instruction
+      }
+    );
+
+    const profile = this.asRecord(result.payload.profile);
+    const summary = this.asString(result.payload.summary);
+    if (!Object.keys(profile).length || !summary) {
+      throw new ServiceUnavailableException('cv_agent_public_profile_invalid');
+    }
+    return { profile, summary };
+  }
+
+  private async callJson(system: string, value: JsonRecord): Promise<{ payload: JsonRecord; model: string }> {
+    const config = this.providerConfig();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 45_000);
+    const timeout = setTimeout(() => controller.abort(), 90_000);
 
     try {
       const response = await fetch(config.apiUrl, {
@@ -71,114 +169,54 @@ export class CvAgentGeneratorService {
         },
         body: JSON.stringify({
           model: config.model,
-          temperature: 0.2,
+          temperature: 0.1,
           response_format: { type: 'json_object' },
           messages: [
-            {
-              role: 'system',
-              content: [
-                'Tu es un assistant de candidature.',
-                'Tu adaptes un CV à une offre sans inventer de compétence, de poste, de diplôme, de date ou de résultat.',
-                'Retourne uniquement un objet JSON valide avec les clés analysis, targetedCv et coverLetter.',
-                'analysis contient keywords, requiredSkills, strengths, gaps et recommendations, tous sous forme de tableaux de chaînes.',
-                'targetedCv contient title, summary, skills et experiences.',
-                'Chaque expérience contient company, role, startDate, endDate, location et bullets.',
-                'Le CV général public ne doit jamais être modifié.'
-              ].join(' ')
-            },
-            {
-              role: 'user',
-              content: JSON.stringify({
-                company: input.company,
-                role: input.role,
-                language: input.language,
-                offerText: input.offerText,
-                profile: input.profile
-              })
-            }
+            { role: 'system', content: system },
+            { role: 'user', content: JSON.stringify(value) }
           ]
         }),
         signal: controller.signal
       });
 
-      if (!response.ok) return null;
-      const payload = (await response.json()) as OpenAiCompatibleResponse;
-      const raw = payload.choices?.[0]?.message?.content;
-      if (!raw) return null;
-
-      const parsed = JSON.parse(raw) as unknown;
-      const normalized = this.normalizeGeneratedPayload(parsed, input);
-      if (!normalized) return null;
-
-      return {
-        engine: 'llm',
-        model: config.model,
-        ...normalized
-      };
-    } catch {
-      return null;
+      if (!response.ok) throw new ServiceUnavailableException('cv_agent_provider_failed');
+      const responseBody = (await response.json()) as OpenAiCompatibleResponse;
+      const raw = responseBody.choices?.[0]?.message?.content;
+      if (!raw) throw new ServiceUnavailableException('cv_agent_provider_empty');
+      const parsed = JSON.parse(this.stripCodeFence(raw)) as unknown;
+      const payload = this.asRecord(parsed);
+      if (!Object.keys(payload).length) throw new ServiceUnavailableException('cv_agent_provider_invalid_json');
+      return { payload, model: config.model };
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException('cv_agent_provider_failed');
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  private generateLocally(input: GenerationInput): CvAgentGeneration {
-    const keywords = this.extractKeywords(input.offerText, 18);
-    const profileText = this.normalize(JSON.stringify(input.profile));
-    const requiredSkills = keywords.slice(0, 12);
-    const experiences = this.selectExperiences(input.profile, keywords);
-    const skills = this.selectSkills(input.profile, keywords);
-    const gaps = requiredSkills.filter((skill) => !profileText.includes(this.normalize(skill))).slice(0, 6);
-
-    const strengths = [
-      ...skills.slice(0, 6).map((skill) => `Compétence pertinente : ${skill}`),
-      ...experiences.slice(0, 3).map((experience) => `${experience.role} — ${experience.company}`)
-    ].slice(0, 8);
-
-    const recommendations = [
-      'Conserver uniquement les expériences directement liées aux besoins de l’offre.',
-      'Reprendre les mots-clés exacts de l’offre lorsqu’ils correspondent à une expérience réelle.',
-      'Quantifier les résultats seulement lorsqu’une valeur vérifiable existe.',
-      ...gaps.map((gap) => `Ne pas revendiquer « ${gap} » sans preuve dans le profil source.`)
-    ].slice(0, 10);
-
-    const summary = this.profileSummary(input.profile);
-    const targetedSummary = [
-      `${input.role} ciblé pour ${input.company}.`,
-      summary,
-      skills.length ? `Compétences mises en avant : ${skills.slice(0, 8).join(', ')}.` : ''
-    ]
-      .filter(Boolean)
-      .join(' ');
-
-    return {
-      engine: 'local',
-      model: '',
-      analysis: {
-        keywords,
-        requiredSkills,
-        strengths,
-        gaps,
-        recommendations
-      },
-      targetedCv: {
-        title: input.role,
-        summary: targetedSummary,
-        skills,
-        experiences
-      },
-      coverLetter: this.buildCoverLetter(input, targetedSummary, strengths)
-    };
+  private providerConfig(): ProviderConfig {
+    const apiUrl = (process.env.CV_AGENT_API_URL ?? '').trim();
+    const apiKey = (process.env.CV_AGENT_API_KEY ?? '').trim();
+    const model = (process.env.CV_AGENT_MODEL ?? '').trim();
+    if (!apiUrl || !apiKey || !model) {
+      throw new ServiceUnavailableException('cv_agent_provider_not_configured');
+    }
+    return { apiUrl, apiKey, model };
   }
 
   private normalizeGeneratedPayload(
-    value: unknown,
+    value: JsonRecord,
     input: GenerationInput
-  ): Pick<CvAgentGeneration, 'analysis' | 'targetedCv' | 'coverLetter'> | null {
-    const root = this.asRecord(value);
-    const analysis = this.asRecord(root.analysis);
-    const targetedCv = this.asRecord(root.targetedCv);
+  ): Omit<CvAgentGeneration, 'engine' | 'model'> | null {
+    const analysis = this.asRecord(value.analysis);
+    const targetedCv = this.asRecord(value.targetedCv);
+    const cvTex = this.asString(value.cvTex);
+    const letterTex = this.asString(value.letterTex);
+    const coverLetter = this.asString(value.coverLetter);
     if (!Object.keys(analysis).length || !Object.keys(targetedCv).length) return null;
+    if (!/\\documentclass(?:\[[^\]]*\])?\{altacv\}/i.test(cvTex) || !/\\begin\{document\}/.test(cvTex)) return null;
+    if (!/\\documentclass/.test(letterTex) || !/\\begin\{document\}/.test(letterTex) || !coverLetter) return null;
 
     const experiences = this.asRecordArray(targetedCv.experiences).map((experience) => ({
       company: this.asString(experience.company),
@@ -203,104 +241,17 @@ export class CvAgentGeneratorService {
         skills: this.asStringArray(targetedCv.skills),
         experiences
       },
-      coverLetter: this.asString(root.coverLetter)
+      coverLetter,
+      cvTex,
+      letterTex,
+      templateName: 'AltaCV'
     };
   }
 
-  private selectExperiences(profile: JsonRecord, keywords: string[]): CvAgentExperience[] {
-    const records = this.asRecordArray(profile.experience);
-    const ranked = records
-      .map((experience) => {
-        const bullets = this.asStringArray(experience.bullets);
-        const corpus = this.normalize(
-          [
-            this.asString(experience.company),
-            this.asString(experience.role),
-            this.asString(experience.location),
-            this.asString(experience.description),
-            ...bullets
-          ].join(' ')
-        );
-        const score = keywords.reduce((total, keyword) => total + (corpus.includes(this.normalize(keyword)) ? 1 : 0), 0);
-        return { experience, bullets, score };
-      })
-      .sort((left, right) => right.score - left.score)
-      .slice(0, 5);
-
-    return ranked.map(({ experience, bullets }) => ({
-      company: this.asString(experience.company),
-      role: this.asString(experience.role),
-      startDate: this.optionalString(experience.startDate),
-      endDate: this.optionalString(experience.endDate),
-      location: this.optionalString(experience.location),
-      bullets: bullets.length ? bullets : this.descriptionToBullets(this.asString(experience.description))
-    }));
-  }
-
-  private selectSkills(profile: JsonRecord, keywords: string[]): string[] {
-    const skills = this.asRecord(profile.skills);
-    const values = [
-      ...this.asStringArray(skills.languages),
-      ...this.asStringArray(skills.programming),
-      ...this.asStringArray(skills.tools)
-    ];
-    const unique = Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
-    const selected = unique.filter((skill) => {
-      const normalized = this.normalize(skill);
-      return keywords.some((keyword) => normalized.includes(this.normalize(keyword)) || this.normalize(keyword).includes(normalized));
-    });
-    return (selected.length ? selected : unique).slice(0, 16);
-  }
-
-  private profileSummary(profile: JsonRecord): string {
-    const identity = this.asRecord(profile.identity);
-    return this.asString(identity.summary);
-  }
-
-  private buildCoverLetter(input: GenerationInput, summary: string, strengths: string[]): string {
-    const greeting = input.language.toLowerCase().startsWith('en') ? 'Dear Hiring Team,' : 'Madame, Monsieur,';
-    const closing = input.language.toLowerCase().startsWith('en')
-      ? 'I would be pleased to discuss how this experience can support your team.'
-      : 'Je serais heureux d’échanger sur la manière dont cette expérience peut répondre à vos besoins.';
-    const strengthText = strengths.length ? strengths.slice(0, 4).join(' ; ') : 'mon parcours et mes compétences techniques';
-
-    return [
-      greeting,
-      '',
-      `Je vous adresse ma candidature au poste de ${input.role} au sein de ${input.company}.`,
-      summary,
-      `Les éléments les plus directement pertinents sont : ${strengthText}.`,
-      closing,
-      '',
-      'Cordialement,'
-    ].join('\n');
-  }
-
-  private extractKeywords(text: string, limit: number): string[] {
-    const counts = new Map<string, number>();
-    for (const word of this.normalize(text).split(/[^a-z0-9+#.]+/g)) {
-      if (word.length < 3 || STOP_WORDS.has(word) || /^\d+$/.test(word)) continue;
-      counts.set(word, (counts.get(word) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
-      .slice(0, limit)
-      .map(([word]) => word);
-  }
-
-  private descriptionToBullets(description: string): string[] {
-    return description
-      .split(/\n|[•·]/g)
-      .map((value) => value.trim())
-      .filter(Boolean)
-      .slice(0, 6);
-  }
-
-  private normalize(value: string): string {
-    return value
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase();
+  private stripCodeFence(value: string): string {
+    const trimmed = value.trim();
+    const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    return match?.[1]?.trim() || trimmed;
   }
 
   private asRecord(value: unknown): JsonRecord {
@@ -321,8 +272,6 @@ export class CvAgentGeneratorService {
   }
 
   private asStringArray(value: unknown): string[] {
-    return Array.isArray(value)
-      ? value.map((item) => this.asString(item)).filter(Boolean)
-      : [];
+    return Array.isArray(value) ? value.map((item) => this.asString(item)).filter(Boolean) : [];
   }
 }
