@@ -84,7 +84,7 @@ export class CvAgentService {
       selector: remote.selector,
       variant: remote.variant,
       status: 'draft',
-      model: remote.selector,
+      llmModel: remote.selector,
       analysis: this.mapAnalysis(remote),
       targetedCv: this.mapTargetedCv(remote),
       questions: this.mapQuestions(remote),
@@ -210,7 +210,7 @@ export class CvAgentService {
   private applyRemote(document: CvApplicationDocument, remote: CvAgentRemoteRun): void {
     document.selector = remote.selector;
     document.variant = remote.variant;
-    document.model = remote.selector;
+    document.llmModel = remote.selector;
     document.analysis = this.mapAnalysis(remote);
     document.targetedCv = this.mapTargetedCv(remote);
     document.questions = this.mapQuestions(remote);
@@ -342,7 +342,7 @@ export class CvAgentService {
       variant: document.variant,
       status: document.status,
       engine: 'cv-repository' as const,
-      model: document.model || '',
+      model: document.llmModel || '',
       analysis: document.analysis,
       targetedCv: document.targetedCv,
       questions: document.questions || [],
