@@ -22,7 +22,7 @@
     "@nestjs/core": "^10.2.0",
     "@nestjs/jwt": "^10.2.0",
     "@nestjs/mongoose": "^10.0.1",
-    "@nestjs/passport": "^10.2.0",
+    "@nestjs/passport": "^10.0.1",
     "@nestjs/platform-express": "^10.2.0",
     "@nestjs/swagger": "^7.4.2",
     "bcryptjs": "^3.0.3",
