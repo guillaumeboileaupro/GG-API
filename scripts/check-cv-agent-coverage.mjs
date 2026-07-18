@@ -4,7 +4,10 @@ import { join, resolve } from "node:path";
 const threshold = 95;
 const targets = [
   "src/cv-agent/cv-agent.controller.ts",
-  "src/cv-agent/cv-agent-client.service.ts",
+  "src/cv-agent/cv-agent-provider.service.ts",
+  "src/cv-agent/cv-agent-generator.service.ts",
+  "src/cv-agent/cv-agent-renderer.service.ts",
+  "src/cv-agent/cv-agent-latex.service.ts",
   "src/cv-agent/cv-agent.service.ts"
 ];
 
