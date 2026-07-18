@@ -27,6 +27,19 @@ export class GenerateCvApplicationDto {
   language?: string;
 }
 
+export class ChatCvAgentDto {
+  @IsString()
+  @Length(1, 10000)
+  message!: string;
+}
+
+export class ProposePublicCvProfileDto {
+  @IsOptional()
+  @IsString()
+  @Length(0, 10000)
+  instruction?: string;
+}
+
 export class UpdateCvApplicationDto {
   @IsOptional()
   @IsIn(statuses)
