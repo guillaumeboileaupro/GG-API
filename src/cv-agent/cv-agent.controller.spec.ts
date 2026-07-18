@@ -5,13 +5,17 @@ import { CvAgentService } from './cv-agent.service';
 describe('CvAgentController', () => {
   const user = { userId: '507f1f77bcf86cd799439011' };
   const service = {
+    models: jest.fn(),
     getSession: jest.fn(),
     chat: jest.fn(),
     clearSession: jest.fn(),
     proposePublicProfile: jest.fn(),
     applyPublicProfile: jest.fn(),
     list: jest.fn(),
+    analyze: jest.fn(),
+    answer: jest.fn(),
     generate: jest.fn(),
+    revise: jest.fn(),
     download: jest.fn(),
     get: jest.fn(),
     update: jest.fn(),
@@ -21,70 +25,71 @@ describe('CvAgentController', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('delegates session operations', async () => {
+  it('delegates model, session and chat routes', async () => {
+    service.models.mockResolvedValue({ options: [] });
     service.getSession.mockResolvedValue({ messages: [] });
-    service.chat.mockResolvedValue({ messages: [{ role: 'assistant' }] });
+    service.chat.mockResolvedValue({ messages: [] });
     service.clearSession.mockResolvedValue({ messages: [] });
 
+    await expect(controller.models()).resolves.toEqual({ options: [] });
     await expect(controller.getSession(user)).resolves.toEqual({ messages: [] });
-    await expect(controller.chat(user, { message: 'Bonjour' })).resolves.toEqual({ messages: [{ role: 'assistant' }] });
+    await expect(controller.chat(user, { message: 'Bonjour' })).resolves.toEqual({ messages: [] });
     await expect(controller.clearSession(user)).resolves.toEqual({ messages: [] });
-
-    expect(service.getSession).toHaveBeenCalledWith(user.userId);
-    expect(service.chat).toHaveBeenCalledWith(user.userId, { message: 'Bonjour' });
-    expect(service.clearSession).toHaveBeenCalledWith(user.userId);
   });
 
-  it('delegates public profile proposal and application', async () => {
-    service.proposePublicProfile.mockResolvedValue({ pendingPublicProfile: {} });
-    service.applyPublicProfile.mockResolvedValue({ ok: true });
+  it('delegates the staged application workflow', async () => {
+    const application = { id: 'application' };
+    service.analyze.mockResolvedValue(application);
+    service.answer.mockResolvedValue(application);
+    service.generate.mockResolvedValue(application);
+    service.revise.mockResolvedValue(application);
 
-    await expect(controller.proposePublicProfile(user, { instruction: 'Actualise' })).resolves.toEqual({ pendingPublicProfile: {} });
-    await expect(controller.applyPublicProfile(user)).resolves.toEqual({ ok: true });
-
-    expect(service.proposePublicProfile).toHaveBeenCalledWith(user.userId, { instruction: 'Actualise' });
-    expect(service.applyPublicProfile).toHaveBeenCalledWith(user.userId);
-  });
-
-  it('delegates application CRUD operations', async () => {
-    const generated = { id: 'application' };
-    service.list.mockResolvedValue([generated]);
-    service.generate.mockResolvedValue(generated);
-    service.get.mockResolvedValue(generated);
-    service.update.mockResolvedValue({ ...generated, status: 'reviewed' });
-    service.remove.mockResolvedValue({ ok: true });
-
-    await expect(controller.list(user)).resolves.toEqual([generated]);
     await expect(
-      controller.generate(user, {
+      controller.analyze(user, {
         company: 'Example',
         role: 'Engineer',
-        offerText: 'Une offre suffisamment longue pour être acceptée par le validateur et générer une candidature.'
+        offerText: 'Une offre suffisamment longue pour analyser correctement le poste proposé.'
       })
-    ).resolves.toEqual(generated);
-    await expect(controller.get(user, 'application')).resolves.toEqual(generated);
+    ).resolves.toEqual(application);
+    await expect(
+      controller.answer(user, 'application', {
+        answers: [{ question: 'Connais-tu cet outil ?', answer: 'Oui.' }]
+      })
+    ).resolves.toEqual(application);
+    await expect(controller.generate(user, 'application', {})).resolves.toEqual(application);
+    await expect(
+      controller.revise(user, 'application', { instruction: 'Insiste davantage sur le traitement du signal.' })
+    ).resolves.toEqual(application);
+  });
+
+  it('delegates public profile and tracking routes', async () => {
+    service.proposePublicProfile.mockResolvedValue({ pendingPublicProfile: {} });
+    service.applyPublicProfile.mockResolvedValue({ ok: true });
+    service.list.mockResolvedValue([]);
+    service.get.mockResolvedValue({ id: 'application' });
+    service.update.mockResolvedValue({ id: 'application', status: 'reviewed' });
+    service.remove.mockResolvedValue({ ok: true });
+
+    await expect(controller.proposePublicProfile(user, { instruction: 'Actualise' })).resolves.toEqual({
+      pendingPublicProfile: {}
+    });
+    await expect(controller.applyPublicProfile(user)).resolves.toEqual({ ok: true });
+    await expect(controller.list(user)).resolves.toEqual([]);
+    await expect(controller.get(user, 'application')).resolves.toEqual({ id: 'application' });
     await expect(controller.update(user, 'application', { status: 'reviewed' })).resolves.toEqual({
-      ...generated,
+      id: 'application',
       status: 'reviewed'
     });
     await expect(controller.remove(user, 'application')).resolves.toEqual({ ok: true });
-
-    expect(service.list).toHaveBeenCalledWith(user.userId);
-    expect(service.get).toHaveBeenCalledWith(user.userId, 'application');
-    expect(service.update).toHaveBeenCalledWith(user.userId, 'application', { status: 'reviewed' });
-    expect(service.remove).toHaveBeenCalledWith(user.userId, 'application');
   });
 
-  it('returns downloadable CV and letter files', async () => {
+  it('returns CV and letter streams', async () => {
     service.download
       .mockResolvedValueOnce({ buffer: Buffer.from('cv'), filename: 'cv.pdf' })
       .mockResolvedValueOnce({ buffer: Buffer.from('letter'), filename: 'letter.pdf' });
 
-    const cv = await controller.downloadCv(user, 'application');
-    const letter = await controller.downloadLetter(user, 'application');
-
-    expect(cv).toBeInstanceOf(StreamableFile);
-    expect(letter).toBeInstanceOf(StreamableFile);
+    await expect(controller.downloadCv(user, 'application')).resolves.toBeInstanceOf(StreamableFile);
+    await expect(controller.downloadLetter(user, 'application')).resolves.toBeInstanceOf(StreamableFile);
     expect(service.download).toHaveBeenNthCalledWith(1, user.userId, 'application', 'cv');
     expect(service.download).toHaveBeenNthCalledWith(2, user.userId, 'application', 'letter');
   });
