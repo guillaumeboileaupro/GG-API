@@ -3,7 +3,6 @@ import { Document, Types } from 'mongoose';
 
 export type CvApplicationDocument = CvApplication & Document;
 export type CvApplicationStatus = 'draft' | 'generated' | 'reviewed' | 'sent' | 'archived';
-export type CvAgentEngine = 'local' | 'llm';
 
 export type CvAgentAnalysis = {
   keywords: string[];
@@ -29,10 +28,21 @@ export type CvAgentTargetedCv = {
   experiences: CvAgentExperience[];
 };
 
+export type CvAgentQuestion = {
+  source: 'deterministic' | 'llm';
+  questionId?: number;
+  question: string;
+  rationale: string;
+  requirement?: string;
+};
+
 @Schema({ timestamps: true, collection: 'cv_applications' })
 export class CvApplication {
   @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true })
   userId!: Types.ObjectId;
+
+  @Prop({ required: true, index: true })
+  agentRunId!: string;
 
   @Prop({ required: true, trim: true })
   company!: string;
@@ -47,18 +57,27 @@ export class CvApplication {
   offerText!: string;
 
   @Prop({ default: 'fr', trim: true })
-  language!: string;
+  cvLang!: string;
+
+  @Prop({ default: 'fr', trim: true })
+  letterLang!: string;
+
+  @Prop({ default: true })
+  includeLetter!: boolean;
+
+  @Prop({ default: '', trim: true })
+  selector!: string;
+
+  @Prop({ default: 'auto', trim: true })
+  variant!: string;
 
   @Prop({
     type: String,
     enum: ['draft', 'generated', 'reviewed', 'sent', 'archived'],
-    default: 'generated',
+    default: 'draft',
     index: true
   })
   status!: CvApplicationStatus;
-
-  @Prop({ type: String, enum: ['local', 'llm'], default: 'llm' })
-  engine!: CvAgentEngine;
 
   @Prop({ default: '' })
   model?: string;
@@ -69,17 +88,23 @@ export class CvApplication {
   @Prop({ type: Object, required: true })
   targetedCv!: CvAgentTargetedCv;
 
+  @Prop({ type: [Object], default: [] })
+  questions!: CvAgentQuestion[];
+
   @Prop({ default: '' })
   coverLetter!: string;
 
-  @Prop({ required: true })
-  cvTex!: string;
-
-  @Prop({ required: true })
-  letterTex!: string;
-
   @Prop({ default: 'AltaCV' })
   templateName!: string;
+
+  @Prop({ default: false })
+  cvDownloadReady!: boolean;
+
+  @Prop({ default: false })
+  letterDownloadReady!: boolean;
+
+  @Prop({ type: Object, default: {} })
+  agentSnapshot!: Record<string, unknown>;
 
   @Prop({ default: '' })
   notes?: string;
@@ -90,3 +115,4 @@ export class CvApplication {
 
 export const CvApplicationSchema = SchemaFactory.createForClass(CvApplication);
 CvApplicationSchema.index({ userId: 1, updatedAt: -1 });
+CvApplicationSchema.index({ userId: 1, agentRunId: 1 }, { unique: true });
