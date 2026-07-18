@@ -1,7 +1,9 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Model } from 'mongoose';
 import { CvService } from '../cv/cv.service';
-import { CvAgentClientService, CvAgentRemoteRun } from './cv-agent-client.service';
+import { CvAgentDraft, CvAgentGeneratorService } from './cv-agent-generator.service';
+import { CvAgentLatexService } from './cv-agent-latex.service';
+import { CvAgentRendererService } from './cv-agent-renderer.service';
 import { CvAgentService } from './cv-agent.service';
 import { CvApplicationDocument } from './schemas/cv-application.schema';
 import { CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
@@ -9,38 +11,37 @@ import { CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
 const userId = '507f1f77bcf86cd799439011';
 const applicationId = '507f1f77bcf86cd799439012';
 
-function remoteRun(overrides: Partial<CvAgentRemoteRun> = {}): CvAgentRemoteRun {
-  return {
-    run_id: 'run-1',
-    selector: 'gemini:gemini-3.5-flash',
-    variant: 'auto',
-    job: { company: 'Example', title: 'Engineer' },
-    match: { matched_keywords: ['python'], missing_keywords: ['radar'] },
-    brief: {
-      verdict: 'Candidater avec un positionnement logiciel scientifique.',
-      recommended_positioning: 'Mettre en avant le signal et le logiciel.',
-      strengths: ['Python', 'Traitement du signal'],
-      transferable_skills: ['R&D'],
-      gaps: ['Radar métier'],
-      blockers: []
-    },
-    questions: [
-      {
-        source: 'llm',
-        question_id: null,
-        question: 'As-tu travaillé sur du radar ?',
-        rationale: 'Cette réponse change le positionnement.',
-        requirement: 'radar'
-      }
+const analysis = {
+  keywords: ['python'],
+  requiredSkills: ['radar'],
+  strengths: ['Traitement du signal'],
+  gaps: ['Radar métier'],
+  recommendations: ['Positionnement logiciel scientifique']
+};
+
+const targetedCv = {
+  title: 'Signal engineer',
+  summary: 'Résumé ciblé',
+  skills: ['Python'],
+  experiences: [{ company: 'CNES', role: 'Ingénieur', bullets: ['A'] }]
+};
+
+const draft: CvAgentDraft = {
+  cv: {
+    tagline: 'Signal engineer',
+    profileSummary: 'Résumé ciblé',
+    profilePositioning: 'Positionnement',
+    profileBullets: ['A', 'B', 'C', 'D'],
+    targetRoleFit: ['A', 'B', 'C', 'D'],
+    experiences: [{ sourceId: 'experience-1', context: 'Contexte', objective: 'Objectif', bullets: ['A', 'B', 'C', 'D'] }],
+    projects: [
+      { sourceId: 'experience-1', title: 'Projet A', description: 'Description A', role: 'Rôle A', skills: 'Python' },
+      { sourceId: 'experience-1', title: 'Projet B', description: 'Description B', role: 'Rôle B', skills: 'Signal' }
     ],
-    draft: null,
-    fact_check: null,
-    writer_sources: [],
-    documents: [],
-    validated: false,
-    ...overrides
-  };
-}
+    skillGroups: [1, 2, 3, 4, 5].map((index) => ({ title: `Groupe ${index}`, skills: ['A', 'B', 'C', 'D', 'E'] }))
+  },
+  coverLetterBody: 'Lettre ciblée'
+};
 
 function applicationDocument(overrides: Partial<CvApplicationDocument> = {}): CvApplicationDocument {
   return {
@@ -57,14 +58,16 @@ function applicationDocument(overrides: Partial<CvApplicationDocument> = {}): Cv
     variant: 'auto',
     status: 'draft',
     llmModel: 'gemini:gemini-3.5-flash',
-    analysis: { keywords: [], requiredSkills: [], strengths: [], gaps: [], recommendations: [] },
-    targetedCv: { title: 'Engineer', summary: '', skills: [], experiences: [] },
-    questions: [],
+    analysis,
+    targetedCv,
+    questions: [{ source: 'llm', questionId: 1, question: 'Question', rationale: 'Raison' }],
     coverLetter: '',
+    cvTex: '',
+    letterTex: '',
     templateName: 'AltaCV',
     cvDownloadReady: false,
     letterDownloadReady: false,
-    agentSnapshot: {},
+    agentSnapshot: { answers: [], draft: null },
     notes: '',
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-02T00:00:00.000Z'),
@@ -92,19 +95,15 @@ describe('CvAgentService', () => {
   let applications: { find: jest.Mock; findOne: jest.Mock; create: jest.Mock };
   let sessions: { findOne: jest.Mock; create: jest.Mock };
   let cvService: { getHelperProfile: jest.Mock; saveHelperProfile: jest.Mock };
-  let client: jest.Mocked<Pick<
-    CvAgentClientService,
-    | 'models'
-    | 'session'
-    | 'chat'
-    | 'clearSession'
-    | 'analyze'
-    | 'answer'
-    | 'generate'
-    | 'revise'
-    | 'download'
-    | 'proposePublicProfile'
-  >>;
+  let generator: {
+    models: jest.Mock;
+    chat: jest.Mock;
+    analyze: jest.Mock;
+    generate: jest.Mock;
+    proposePublicProfile: jest.Mock;
+  };
+  let renderer: { renderCv: jest.Mock; renderLetter: jest.Mock };
+  let latex: { compile: jest.Mock };
   let service: CvAgentService;
 
   beforeEach(() => {
@@ -120,171 +119,166 @@ describe('CvAgentService', () => {
       create: jest.fn().mockResolvedValue(session)
     };
     cvService = {
-      getHelperProfile: jest.fn().mockResolvedValue({ profile: { identity: { fullName: 'Guillaume' } } }),
+      getHelperProfile: jest.fn().mockResolvedValue({ profile: { identity: { fullName: 'Guillaume' }, experience: [] } }),
       saveHelperProfile: jest.fn().mockResolvedValue({ ok: true })
     };
-    client = {
-      models: jest.fn().mockResolvedValue({ active_selector: 'gemini:model', options: [] }),
-      session: jest.fn().mockResolvedValue({ messages: [] }),
-      chat: jest.fn().mockResolvedValue({ messages: [{ role: 'assistant', content: 'Réponse', created_at: '2026' }], model: 'gemini:model' }),
-      clearSession: jest.fn().mockResolvedValue({ messages: [] }),
-      analyze: jest.fn().mockResolvedValue(remoteRun()),
-      answer: jest.fn().mockResolvedValue(remoteRun()),
-      generate: jest.fn().mockResolvedValue(remoteRun()),
-      revise: jest.fn().mockResolvedValue(remoteRun()),
-      download: jest.fn().mockResolvedValue(Buffer.from('pdf')),
-      proposePublicProfile: jest.fn().mockResolvedValue({ summary: 'Résumé', profile: { identity: { title: 'Nouveau' } } })
+    generator = {
+      models: jest.fn().mockReturnValue({ active_selector: 'gemini:model', options: [] }),
+      chat: jest.fn().mockResolvedValue({ answer: 'Réponse', selector: 'gemini:model' }),
+      analyze: jest.fn().mockResolvedValue({
+        selector: 'gemini:model',
+        analysis,
+        targetedCv,
+        questions: [{ source: 'llm', questionId: 1, question: 'Question', rationale: 'Raison' }]
+      }),
+      generate: jest.fn().mockResolvedValue({ selector: 'gemini:model', analysis, targetedCv, questions: [], draft }),
+      proposePublicProfile: jest.fn().mockResolvedValue({
+        selector: 'gemini:model',
+        summary: 'Résumé',
+        profile: { identity: { fullName: 'Guillaume', title: 'Nouveau' } }
+      })
     };
+    renderer = {
+      renderCv: jest.fn().mockReturnValue('\\documentclass{altacv}\\begin{document}CV\\end{document}'),
+      renderLetter: jest.fn().mockReturnValue('\\documentclass{article}\\begin{document}Lettre\\end{document}')
+    };
+    latex = { compile: jest.fn().mockResolvedValue(Buffer.from('pdf')) };
     service = new CvAgentService(
       applications as unknown as Model<CvApplicationDocument>,
       sessions as unknown as Model<CvAgentSessionDocument>,
       cvService as unknown as CvService,
-      client as unknown as CvAgentClientService
+      generator as unknown as CvAgentGeneratorService,
+      renderer as unknown as CvAgentRendererService,
+      latex as unknown as CvAgentLatexService
     );
   });
 
-  it('delegates the model registry', async () => {
-    await expect(service.models()).resolves.toEqual({ active_selector: 'gemini:model', options: [] });
-  });
-
-  it('lists and gets owned tracked applications', async () => {
-    await expect(service.list(userId)).resolves.toEqual([expect.objectContaining({ id: applicationId })]);
+  it('delegates the model registry and lists owned applications', async () => {
+    expect(service.models()).toEqual({ active_selector: 'gemini:model', options: [] });
+    await expect(service.list(userId)).resolves.toEqual([expect.objectContaining({ id: applicationId, engine: 'typescript' })]);
     await expect(service.get(userId, applicationId)).resolves.toEqual(expect.objectContaining({ id: applicationId }));
   });
 
-  it('loads, sends and clears chat through the CV repository', async () => {
-    const loaded = await service.getSession(userId);
-    const chatted = await service.chat(userId, { message: '  Bonjour  ', selector: 'gemini:model', runId: 'run-1' });
-    const cleared = await service.clearSession(userId);
+  it('loads, persists and clears the local Mongo conversation', async () => {
+    await expect(service.getSession(userId)).resolves.toEqual(expect.objectContaining({ messages: [] }));
+    const chatted = await service.chat(userId, { message: '  Bonjour  ', selector: 'gemini:model' });
+    expect(generator.chat).toHaveBeenCalledWith(expect.objectContaining({
+      selector: 'gemini:model',
+      messages: [expect.objectContaining({ role: 'user', content: 'Bonjour' })]
+    }));
+    expect(chatted.messages.map((message) => message.content)).toEqual(['Bonjour', 'Réponse']);
+    expect(session.save).toHaveBeenCalled();
 
-    expect(loaded.messages).toEqual([]);
-    expect(client.chat).toHaveBeenCalledWith('Bonjour', 'gemini:model', 'run-1');
-    expect(chatted.messages[0]).toEqual({ role: 'assistant', content: 'Réponse', createdAt: '2026' });
+    const cleared = await service.clearSession(userId);
     expect(cleared.messages).toEqual([]);
     expect(session.pendingPublicProfile).toBeNull();
-    expect(session.markModified).toHaveBeenCalledWith('pendingPublicProfile');
+    expect(session.markModified).toHaveBeenCalledWith('messages');
   });
 
-  it('creates the local tracking record after the real agent analysis', async () => {
+  it('does not persist a user message when the provider fails', async () => {
+    generator.chat.mockRejectedValueOnce(new Error('provider'));
+    await expect(service.chat(userId, { message: 'Bonjour' })).rejects.toThrow('provider');
+    expect(session.save).not.toHaveBeenCalled();
+  });
+
+  it('analyzes an offer and creates a draft tracking record', async () => {
     const result = await service.analyze(userId, {
-      company: ' Fallback company ',
-      role: ' Fallback role ',
+      company: ' Example ',
+      role: ' Engineer ',
       offerText: ` ${'x'.repeat(60)} `,
       selector: 'gemini:model',
-      variant: 'auto',
+      variant: 'targeted',
       cvLang: 'en',
       includeLetter: false,
       letterLang: 'fr'
     });
-
-    expect(client.analyze).toHaveBeenCalledWith({ offerText: 'x'.repeat(60), selector: 'gemini:model', variant: 'auto' });
+    expect(generator.analyze).toHaveBeenCalledWith(expect.objectContaining({
+      company: 'Example',
+      role: 'Engineer',
+      offerText: 'x'.repeat(60),
+      answers: [],
+      selector: 'gemini:model'
+    }));
     expect(applications.create).toHaveBeenCalledWith(expect.objectContaining({
-      agentRunId: 'run-1',
       company: 'Example',
       role: 'Engineer',
       cvLang: 'en',
       includeLetter: false,
-      status: 'draft'
-    }));
-    expect(result.analysis).toEqual(expect.objectContaining({
-      keywords: ['python'],
-      requiredSkills: ['radar'],
-      strengths: ['Python', 'Traitement du signal'],
-      gaps: ['Radar métier']
+      variant: 'targeted',
+      status: 'draft',
+      cvTex: ''
     }));
     expect(result.questions).toHaveLength(1);
   });
 
-  it('uses form company and role when the parser keeps them unknown', async () => {
-    client.analyze.mockResolvedValueOnce(remoteRun({ job: { company: 'unknown', title: '' } }));
-    await service.analyze(userId, {
-      company: 'Fallback company',
-      role: 'Fallback role',
-      offerText: 'x'.repeat(60)
+  it('merges answers, recalculates analysis and invalidates generated documents', async () => {
+    application.agentSnapshot = {
+      answers: [{ questionId: 1, question: 'Question', answer: 'Ancienne réponse' }],
+      draft
+    };
+    application.cvTex = 'old';
+    application.letterTex = 'old';
+    await service.answer(userId, applicationId, {
+      selector: 'groq:model',
+      answers: [
+        { questionId: 1, question: 'Question', answer: ' Nouvelle réponse ' },
+        { question: 'Autre', answer: ' Oui ' }
+      ]
     });
-    expect(applications.create).toHaveBeenCalledWith(expect.objectContaining({
-      company: 'Fallback company',
-      role: 'Fallback role'
-    }));
-  });
-
-  it('stores question answers and resets the tracking state', async () => {
-    const result = await service.answer(userId, applicationId, {
-      answers: [{ question: 'Question', answer: ' Réponse ', questionId: 4 }]
-    });
-
-    expect(client.answer).toHaveBeenCalledWith('run-1', {
-      selector: 'gemini:gemini-3.5-flash',
-      answers: [{ question: 'Question', answer: 'Réponse', questionId: 4 }]
-    });
-    expect(application.status).toBe('draft');
-    expect(application.save).toHaveBeenCalled();
-    expect(result.questions).toHaveLength(1);
-  });
-
-  it('generates CV and letter only through the validated CV pipeline', async () => {
-    client.generate.mockResolvedValueOnce(remoteRun({
-      validated: true,
-      draft: {
-        cv: {
-          tagline: 'Signal engineer',
-          profile_summary: 'Résumé ciblé',
-          skill_groups: [{ title: 'Logiciel', skills: ['Python', 'TypeScript'] }],
-          experiences: [{ source_id: 'cnes-2023-2025', display_title: 'Ingénieur', context: 'Contexte', objective: 'Objectif', bullets: ['A', 'B', 'C', 'D'] }]
-        },
-        cover_letter_body: 'Lettre ciblée'
-      },
-      documents: [
-        { kind: 'cv', warnings: [], auto_fixes: [], download_ready: true },
-        { kind: 'letter', warnings: [], auto_fixes: [], download_ready: true }
+    expect(generator.analyze).toHaveBeenCalledWith(expect.objectContaining({
+      selector: 'groq:model',
+      answers: [
+        { questionId: 1, question: 'Question', answer: 'Nouvelle réponse' },
+        { questionId: undefined, question: 'Autre', answer: 'Oui' }
       ]
     }));
+    expect(application.cvTex).toBe('');
+    expect(application.letterTex).toBe('');
+    expect(application.status).toBe('draft');
+  });
 
+  it('generates TypeScript-rendered CV and letter after the explicit action', async () => {
     const result = await service.generate(userId, applicationId, {
       selector: 'gemini:model',
       cvLang: 'en',
       includeLetter: true,
       letterLang: 'fr'
     });
-
-    expect(client.generate).toHaveBeenCalledWith('run-1', {
+    expect(generator.generate).toHaveBeenCalledWith(expect.objectContaining({
       selector: 'gemini:model',
       cvLang: 'en',
       includeLetter: true,
       letterLang: 'fr'
-    });
-    expect(application.status).toBe('generated');
-    expect(result.cvDownloadReady).toBe(true);
-    expect(result.letterDownloadReady).toBe(true);
-    expect(result.targetedCv).toEqual(expect.objectContaining({
-      title: 'Signal engineer',
-      summary: 'Résumé ciblé',
-      skills: ['Python', 'TypeScript']
     }));
-    expect(result.coverLetter).toBe('Lettre ciblée');
+    expect(renderer.renderCv).toHaveBeenCalled();
+    expect(renderer.renderLetter).toHaveBeenCalledWith(expect.any(Object), 'Example', 'Engineer', 'Lettre ciblée', 'fr');
+    expect(application.status).toBe('generated');
+    expect(result).toEqual(expect.objectContaining({
+      engine: 'typescript',
+      cvDownloadReady: true,
+      letterDownloadReady: true,
+      coverLetter: 'Lettre ciblée'
+    }));
   });
 
-  it('revises and recompiles an existing draft', async () => {
-    client.revise.mockResolvedValueOnce(remoteRun({
-      draft: { cv: { tagline: 'Revised', skill_groups: [], experiences: [] } },
-      documents: [{ kind: 'cv', warnings: [], auto_fixes: [], download_ready: true }]
-    }));
+  it('revises from the previous structured draft and can omit the letter', async () => {
+    application.agentSnapshot = { answers: [], draft };
     const result = await service.revise(userId, applicationId, {
       instruction: '  Insiste sur le signal  ',
       includeLetter: false
     });
-
-    expect(client.revise).toHaveBeenCalledWith('run-1', expect.objectContaining({
-      instruction: 'Insiste sur le signal',
+    expect(generator.generate).toHaveBeenCalledWith(expect.objectContaining({
+      revisionInstruction: 'Insiste sur le signal',
+      previousDraft: draft,
       includeLetter: false
     }));
-    expect(result.targetedCv.title).toBe('Revised');
+    expect(renderer.renderLetter).not.toHaveBeenCalled();
+    expect(result.letterDownloadReady).toBe(false);
   });
 
-  it('downloads only documents marked ready', async () => {
-    application.cvDownloadReady = true;
-    application.letterDownloadReady = true;
-
+  it('compiles stored renderer output on download', async () => {
+    application.cvTex = '\\documentclass{altacv}\\begin{document}CV\\end{document}';
+    application.letterTex = '\\documentclass{article}\\begin{document}Letter\\end{document}';
     await expect(service.download(userId, applicationId, 'cv')).resolves.toEqual({
       buffer: Buffer.from('pdf'),
       filename: 'example-engineer-CV.pdf'
@@ -293,22 +287,21 @@ describe('CvAgentService', () => {
       buffer: Buffer.from('pdf'),
       filename: 'example-engineer-lettre.pdf'
     });
-    expect(client.download).toHaveBeenNthCalledWith(1, 'run-1', 'cv');
-    expect(client.download).toHaveBeenNthCalledWith(2, 'run-1', 'letter');
+    expect(latex.compile).toHaveBeenNthCalledWith(1, application.cvTex, 'cv');
+    expect(latex.compile).toHaveBeenNthCalledWith(2, application.letterTex, 'letter');
   });
 
-  it('rejects a download before the CV repository has compiled it', async () => {
+  it('rejects a download before generation', async () => {
     await expect(service.download(userId, applicationId, 'cv')).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('prepares and explicitly applies a public profile update', async () => {
-    const proposal = await service.proposePublicProfile(userId, { instruction: ' Actualise ', selector: 'gemini:model' });
-    expect(client.proposePublicProfile).toHaveBeenCalledWith({
-      currentProfile: { identity: { fullName: 'Guillaume' } },
+  it('prepares and explicitly applies a public profile proposal', async () => {
+    const proposed = await service.proposePublicProfile(userId, { instruction: ' Actualise ', selector: 'gemini:model' });
+    expect(generator.proposePublicProfile).toHaveBeenCalledWith(expect.objectContaining({
       instruction: 'Actualise',
       selector: 'gemini:model'
-    });
-    expect(proposal.pendingPublicProfileSummary).toBe('Résumé');
+    }));
+    expect(proposed.pendingPublicProfileSummary).toBe('Résumé');
 
     session.pendingPublicProfile = { identity: { title: 'Nouveau' } };
     await expect(service.applyPublicProfile(userId)).resolves.toEqual({ ok: true, profile: { ok: true } });
@@ -316,7 +309,8 @@ describe('CvAgentService', () => {
     expect(session.pendingPublicProfile).toBeNull();
   });
 
-  it('refuses to apply a missing public proposal', async () => {
+  it('requires context for a public proposal and a pending proposal for apply', async () => {
+    await expect(service.proposePublicProfile(userId, {})).rejects.toBeInstanceOf(BadRequestException);
     await expect(service.applyPublicProfile(userId)).rejects.toBeInstanceOf(BadRequestException);
   });
 
@@ -324,37 +318,32 @@ describe('CvAgentService', () => {
     await service.update(userId, applicationId, { status: 'reviewed', notes: '  Relu  ' });
     expect(application.status).toBe('reviewed');
     expect(application.notes).toBe('Relu');
-
     await expect(service.remove(userId, applicationId)).resolves.toEqual({ ok: true });
     expect(application.deleteOne).toHaveBeenCalled();
   });
 
-  it('creates a Mongo session when none exists', async () => {
+  it('creates missing sessions and rejects invalid identifiers or missing records', async () => {
     sessions.findOne.mockReturnValueOnce({ exec: jest.fn().mockResolvedValue(null) });
     await service.getSession(userId);
-    expect(sessions.create).toHaveBeenCalledWith(expect.objectContaining({ pendingPublicProfile: null }));
-  });
+    expect(sessions.create).toHaveBeenCalledWith(expect.objectContaining({ messages: [] }));
 
-  it('rejects invalid identifiers and missing owned applications', async () => {
     await expect(service.list('invalid')).rejects.toBeInstanceOf(NotFoundException);
     await expect(service.get(userId, 'invalid')).rejects.toBeInstanceOf(NotFoundException);
     applications.findOne.mockResolvedValueOnce(null);
     await expect(service.get(userId, applicationId)).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('extracts an empty public profile from invalid helper payloads', async () => {
-    cvService.getHelperProfile.mockResolvedValueOnce({ profile: [] });
-    await service.proposePublicProfile(userId, { instruction: 'Actualise' });
-    expect(client.proposePublicProfile).toHaveBeenCalledWith(expect.objectContaining({ currentProfile: {} }));
-  });
+  it('serializes legacy defaults and accepts a missing helper profile', async () => {
+    cvService.getHelperProfile.mockResolvedValueOnce(null);
+    await service.analyze(userId, { company: 'Example', role: 'Engineer', offerText: 'x'.repeat(60) });
+    expect(generator.analyze).toHaveBeenCalledWith(expect.objectContaining({ profile: {} }));
 
-  it('serializes defaults from legacy tracking records', async () => {
     const legacy = applicationDocument({
       offerUrl: undefined,
-      selector: '',
-      variant: '',
       llmModel: undefined,
       questions: undefined,
+      cvTex: undefined,
+      letterTex: undefined,
       templateName: undefined,
       notes: undefined,
       createdAt: undefined,
@@ -363,13 +352,8 @@ describe('CvAgentService', () => {
     applications.find.mockReturnValue({ sort: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue([legacy]) }) });
     const [result] = await service.list(userId);
     expect(result).toEqual(expect.objectContaining({
-      offerUrl: '',
-      model: '',
-      questions: [],
-      templateName: 'AltaCV',
-      notes: '',
-      createdAt: '',
-      updatedAt: ''
+      offerUrl: '', model: '', questions: [], templateName: 'AltaCV', notes: '',
+      cvDownloadReady: false, letterDownloadReady: false, createdAt: '', updatedAt: ''
     }));
   });
 });
