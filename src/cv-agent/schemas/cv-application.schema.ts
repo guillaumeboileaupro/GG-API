@@ -94,6 +94,12 @@ export class CvApplication {
   @Prop({ default: '' })
   coverLetter!: string;
 
+  @Prop({ default: '' })
+  cvTex?: string;
+
+  @Prop({ default: '' })
+  letterTex?: string;
+
   @Prop({ default: 'AltaCV' })
   templateName!: string;
 
