@@ -72,10 +72,12 @@ export class CvAgentService {
       messages: history,
       selector: input.selector?.trim()
     });
-    session.messages = [
-      ...history,
-      { role: 'assistant', content: reply.answer, createdAt: new Date().toISOString() }
-    ].slice(-100);
+    const assistantMessage: CvAgentChatMessage = {
+      role: 'assistant',
+      content: reply.answer,
+      createdAt: new Date().toISOString()
+    };
+    session.messages = [...history, assistantMessage].slice(-100);
     session.markModified('messages');
     await session.save();
     return this.serializeSession(session);
