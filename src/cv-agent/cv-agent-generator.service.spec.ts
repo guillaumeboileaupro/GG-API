@@ -172,7 +172,7 @@ describe('CvAgentGeneratorService', () => {
       [{ ...validDraft, cv: { ...validDraft.cv, experiences: [{ ...validDraft.cv.experiences[0], sourceId: 'unknown' }] } }, 'cv_agent_unknown_experience_source'],
       [{ ...validDraft, cv: { ...validDraft.cv, experiences: [validDraft.cv.experiences[0], validDraft.cv.experiences[0]] } }, 'cv_agent_duplicate_experience_source'],
       [{ ...validDraft, cv: { ...validDraft.cv, projects: [validDraft.cv.projects[0]] } }, 'cv_agent_project_count_invalid'],
-      [{ ...validDraft, cv: { ...validDraft.cv, projects: [validDraft.cv.projects[0], { ...validDraft.cv.projects[1], title: 'Projet A' }] } }, 'cv_agent_duplicate_project'],
+      [{ ...validDraft, cv: { ...validDraft.cv, projects: [validDraft.cv.projects[0], { ...validDraft.cv.projects[1], title: validDraft.cv.projects[0].title }] } }, 'cv_agent_duplicate_project'],
       [{ ...validDraft, cv: { ...validDraft.cv, skillGroups: validDraft.cv.skillGroups.slice(0, 4) } }, 'cv_agent_skill_group_count_invalid'],
       [{ ...validDraft, cv: { ...validDraft.cv, skillGroups: [validDraft.cv.skillGroups[0], { ...validDraft.cv.skillGroups[1], title: 'Groupe 1' }, ...validDraft.cv.skillGroups.slice(2)] } }, 'cv_agent_duplicate_skill_group'],
       [{ ...validDraft, cv: { ...validDraft.cv, profileBullets: ['A'] } }, 'cv_agent_structured_count_invalid']
