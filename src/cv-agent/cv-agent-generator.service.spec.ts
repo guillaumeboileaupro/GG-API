@@ -1,71 +1,112 @@
+import { ServiceUnavailableException } from '@nestjs/common';
 import { CvAgentGeneratorService } from './cv-agent-generator.service';
 
 describe('CvAgentGeneratorService', () => {
   const originalEnv = { ...process.env };
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    process.env.CV_AGENT_API_URL = 'https://example.test/chat';
+    process.env.CV_AGENT_API_KEY = 'secret';
+    process.env.CV_AGENT_MODEL = 'test-model';
+  });
 
   afterEach(() => {
     process.env = { ...originalEnv };
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
   });
 
-  it('generates a targeted application locally without an external service', async () => {
+  it('requires a configured provider', async () => {
     delete process.env.CV_AGENT_API_URL;
-    delete process.env.CV_AGENT_API_KEY;
-    delete process.env.CV_AGENT_MODEL;
-
     const service = new CvAgentGeneratorService();
-    const result = await service.generate({
-      company: 'Example Space',
-      role: 'Ingénieur logiciel spatial',
-      language: 'fr',
-      offerText:
-        'Nous recherchons un ingénieur Python TypeScript pour développer un segment sol, assurer les tests, la validation et le traitement de données scientifiques.',
-      profile: {
-        identity: {
-          summary: 'Ingénieur scientifique spécialisé dans les chaînes de données spatiales.'
-        },
-        experience: [
+
+    await expect(
+      service.chat({ profile: {}, messages: [{ role: 'user', content: 'Bonjour', createdAt: '2026-01-01' }] })
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it('generates complete AltaCV and letter documents', async () => {
+    const payload = {
+      analysis: {
+        keywords: ['typescript'],
+        requiredSkills: ['TypeScript'],
+        strengths: ['Expérience TypeScript'],
+        gaps: [],
+        recommendations: ['Rester factuel']
+      },
+      targetedCv: {
+        title: 'Ingénieur logiciel',
+        summary: 'Profil ciblé.',
+        skills: ['TypeScript'],
+        experiences: [
           {
             company: 'CNES',
-            role: 'Ingénieur segment sol LISA',
+            role: 'Ingénieur',
+            startDate: '2023',
+            endDate: '2025',
             location: 'France',
-            bullets: ['Développement de chaînes de données', 'Tests de non-régression et validation']
-          },
-          {
-            company: 'Autre',
-            role: 'Mission sans rapport',
-            bullets: ['Communication générale']
+            bullets: ['Développement et validation']
           }
-        ],
-        skills: {
-          programming: ['Python', 'TypeScript'],
-          tools: ['GitLab CI', 'Docker'],
-          languages: ['Français', 'Anglais']
-        }
-      }
-    });
-
-    expect(result.engine).toBe('local');
-    expect(result.targetedCv.title).toBe('Ingénieur logiciel spatial');
-    expect(result.targetedCv.experiences[0]).toMatchObject({ company: 'CNES' });
-    expect(result.targetedCv.skills).toContain('Python');
-    expect(result.coverLetter).toContain('Example Space');
-  });
-
-  it('does not invent profile experiences when none exist', async () => {
-    delete process.env.CV_AGENT_API_URL;
-    delete process.env.CV_AGENT_API_KEY;
-    delete process.env.CV_AGENT_MODEL;
+        ]
+      },
+      coverLetter: 'Madame, Monsieur,\nLettre factuelle.',
+      cvTex: '\\documentclass{altacv}\n\\begin{document}\nCV\n\\end{document}',
+      letterTex: '\\documentclass{letter}\n\\begin{document}\nLettre\n\\end{document}',
+      templateName: 'AltaCV'
+    };
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: JSON.stringify(payload) } }] })
+    }) as unknown as typeof fetch;
 
     const service = new CvAgentGeneratorService();
     const result = await service.generate({
       company: 'Example',
-      role: 'Chef de projet',
+      role: 'Ingénieur logiciel',
       language: 'fr',
-      offerText: 'Pilotage de projet technique, coordination, documentation et gestion des risques pour une équipe internationale.',
-      profile: { identity: { summary: 'Profil général.' }, experience: [], skills: {} }
+      offerText: 'Une offre complète contenant suffisamment de texte pour présenter le poste et ses responsabilités.',
+      profile: { identity: { summary: 'Profil général.' } },
+      messages: []
     });
 
-    expect(result.targetedCv.experiences).toEqual([]);
-    expect(result.engine).toBe('local');
+    expect(result.engine).toBe('llm');
+    expect(result.templateName).toBe('AltaCV');
+    expect(result.cvTex).toContain('\\documentclass{altacv}');
+    expect(result.letterTex).toContain('\\documentclass{letter}');
+  });
+
+  it('continues the private conversation', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: '{"answer":"Information mémorisée."}' } }] })
+    }) as unknown as typeof fetch;
+
+    const service = new CvAgentGeneratorService();
+    const result = await service.chat({
+      profile: {},
+      messages: [{ role: 'user', content: 'Je connais FastAPI.', createdAt: '2026-01-01' }]
+    });
+
+    expect(result).toEqual({ answer: 'Information mémorisée.', model: 'test-model' });
+  });
+
+  it('prepares a full public profile proposal', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: JSON.stringify({ summary: 'Résumé actualisé.', profile: { identity: { title: 'Nouveau titre' } } }) } }]
+      })
+    }) as unknown as typeof fetch;
+
+    const service = new CvAgentGeneratorService();
+    const result = await service.proposePublicProfile({
+      profile: { identity: { title: 'Ancien titre' } },
+      messages: [],
+      instruction: 'Actualise le titre.'
+    });
+
+    expect(result.summary).toBe('Résumé actualisé.');
+    expect(result.profile).toEqual({ identity: { title: 'Nouveau titre' } });
   });
 });
