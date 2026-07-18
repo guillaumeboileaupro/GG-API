@@ -14,14 +14,15 @@
     "format": "node -e \"console.log('Formatting is managed outside this package scripts.')\"",
     "worker": "node dist/worker.js",
     "test": "jest --config jest.config.js",
-    "test:cov": "jest --config jest.config.js --coverage"
+    "test:cov": "jest --config jest.config.js --coverage",
+    "test:cv-agent:coverage": "npm run test:cov -- --runInBand && node scripts/check-cv-agent-coverage.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^10.2.0",
     "@nestjs/core": "^10.2.0",
     "@nestjs/jwt": "^10.2.0",
     "@nestjs/mongoose": "^10.0.1",
-    "@nestjs/passport": "^10.0.1",
+    "@nestjs/passport": "^10.2.0",
     "@nestjs/platform-express": "^10.2.0",
     "@nestjs/swagger": "^7.4.2",
     "bcryptjs": "^3.0.3",
