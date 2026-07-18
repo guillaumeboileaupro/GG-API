@@ -190,7 +190,7 @@ describe('CvAgentGeneratorService', () => {
   });
 
   it.each([
-    [{}, 'cv_agent_generation_invalid'],
+    [{}, 'cv_agent_provider_invalid_json'],
     [{ ...validPayload, analysis: null }, 'cv_agent_generation_invalid'],
     [{ ...validPayload, targetedCv: null }, 'cv_agent_generation_invalid'],
     [{ ...validPayload, cvTex: '\\documentclass{article}\\begin{document}x\\end{document}' }, 'cv_agent_generation_invalid'],
