@@ -32,6 +32,32 @@ module.exports = {
     '!<rootDir>/src/main.ts',
     '!<rootDir>/src/worker.ts'
   ],
+  coverageThreshold: {
+    '<rootDir>/src/cv-agent/cv-agent.controller.ts': {
+      branches: 95,
+      functions: 95,
+      lines: 95,
+      statements: 95
+    },
+    '<rootDir>/src/cv-agent/cv-agent-generator.service.ts': {
+      branches: 95,
+      functions: 95,
+      lines: 95,
+      statements: 95
+    },
+    '<rootDir>/src/cv-agent/cv-agent-latex.service.ts': {
+      branches: 95,
+      functions: 95,
+      lines: 95,
+      statements: 95
+    },
+    '<rootDir>/src/cv-agent/cv-agent.service.ts': {
+      branches: 95,
+      functions: 95,
+      lines: 95,
+      statements: 95
+    }
+  },
   moduleFileExtensions: ['ts', 'js', 'json'],
   modulePathIgnorePatterns: ['<rootDir>/dist/'],
   transform: {
