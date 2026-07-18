@@ -80,7 +80,7 @@ export class CvApplication {
   status!: CvApplicationStatus;
 
   @Prop({ default: '' })
-  model?: string;
+  llmModel?: string;
 
   @Prop({ type: Object, required: true })
   analysis!: CvAgentAnalysis;
