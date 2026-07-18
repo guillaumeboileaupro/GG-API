@@ -57,7 +57,7 @@ export class CvApplication {
   })
   status!: CvApplicationStatus;
 
-  @Prop({ type: String, enum: ['local', 'llm'], default: 'local' })
+  @Prop({ type: String, enum: ['local', 'llm'], default: 'llm' })
   engine!: CvAgentEngine;
 
   @Prop({ default: '' })
@@ -71,6 +71,15 @@ export class CvApplication {
 
   @Prop({ default: '' })
   coverLetter!: string;
+
+  @Prop({ required: true })
+  cvTex!: string;
+
+  @Prop({ required: true })
+  letterTex!: string;
+
+  @Prop({ default: 'AltaCV' })
+  templateName!: string;
 
   @Prop({ default: '' })
   notes?: string;
