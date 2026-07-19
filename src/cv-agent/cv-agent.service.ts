@@ -17,6 +17,7 @@ import {
   CvAgentDraft,
   CvAgentGeneratorService
 } from './cv-agent-generator.service';
+import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentDocumentKind, CvAgentLatexService } from './cv-agent-latex.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
 import { CvApplication, CvApplicationDocument } from './schemas/cv-application.schema';
@@ -36,6 +37,7 @@ export class CvAgentService {
     @InjectModel(CvAgentSession.name)
     private readonly sessions: Model<CvAgentSessionDocument>,
     private readonly cvService: CvService,
+    private readonly knowledgeService: CvAgentKnowledgeService,
     private readonly generator: CvAgentGeneratorService,
     private readonly renderer: CvAgentRendererService,
     private readonly latex: CvAgentLatexService
@@ -46,7 +48,10 @@ export class CvAgentService {
   }
 
   async list(userId: string) {
-    const documents = await this.applications.find({ userId: this.objectId(userId) }).sort({ updatedAt: -1 }).exec();
+    const documents = await this.applications
+      .find({ userId: this.objectId(userId) })
+      .sort({ updatedAt: -1 })
+      .exec();
     return documents.map((document) => this.serialize(document));
   }
 
@@ -72,12 +77,10 @@ export class CvAgentService {
       messages: history,
       selector: input.selector?.trim()
     });
-    const assistantMessage: CvAgentChatMessage = {
-      role: 'assistant',
-      content: reply.answer,
-      createdAt: new Date().toISOString()
-    };
-    session.messages = [...history, assistantMessage].slice(-100);
+    session.messages = [
+      ...history,
+      { role: 'assistant', content: reply.answer, createdAt: new Date().toISOString() }
+    ].slice(-100) as CvAgentChatMessage[];
     session.markModified('messages');
     await session.save();
     return this.serializeSession(session);
@@ -95,7 +98,10 @@ export class CvAgentService {
   }
 
   async analyze(userId: string, input: AnalyzeCvApplicationDto) {
-    const [profile, session] = await Promise.all([this.profile(userId), this.sessionDocument(userId)]);
+    const [profile, session] = await Promise.all([
+      this.profile(userId),
+      this.sessionDocument(userId)
+    ]);
     const result = await this.generator.analyze({
       profile,
       messages: session.messages || [],
@@ -136,7 +142,10 @@ export class CvAgentService {
 
   async answer(userId: string, id: string, input: AnswerCvApplicationDto) {
     const document = await this.findOwned(userId, id);
-    const [profile, session] = await Promise.all([this.profile(userId), this.sessionDocument(userId)]);
+    const [profile, session] = await Promise.all([
+      this.profile(userId),
+      this.sessionDocument(userId)
+    ]);
     const snapshot = this.asRecord(document.agentSnapshot);
     const answers = this.mergeAnswers(
       this.asAnswers(snapshot.answers),
@@ -173,8 +182,7 @@ export class CvAgentService {
   }
 
   async generate(userId: string, id: string, input: GenerateCvApplicationDto) {
-    const document = await this.findOwned(userId, id);
-    return this.generateDocument(userId, document, {
+    return this.generateDocument(userId, await this.findOwned(userId, id), {
       selector: input.selector?.trim(),
       cvLang: input.cvLang,
       includeLetter: input.includeLetter,
@@ -183,8 +191,7 @@ export class CvAgentService {
   }
 
   async revise(userId: string, id: string, input: ReviseCvApplicationDto) {
-    const document = await this.findOwned(userId, id);
-    return this.generateDocument(userId, document, {
+    return this.generateDocument(userId, await this.findOwned(userId, id), {
       selector: input.selector?.trim(),
       cvLang: input.cvLang,
       includeLetter: input.includeLetter,
@@ -197,10 +204,9 @@ export class CvAgentService {
     const document = await this.findOwned(userId, id);
     const tex = kind === 'cv' ? document.cvTex : document.letterTex;
     if (!tex) throw new BadRequestException('cv_agent_document_not_generated');
-    const suffix = kind === 'cv' ? 'CV' : 'lettre';
     return {
       buffer: await this.latex.compile(tex, kind),
-      filename: `${this.slug(document.company)}-${this.slug(document.role)}-${suffix}.pdf`
+      filename: `${this.slug(document.company)}-${this.slug(document.role)}-${kind === 'cv' ? 'CV' : 'lettre'}.pdf`
     };
   }
 
@@ -229,7 +235,8 @@ export class CvAgentService {
     if (!profile || !Object.keys(profile).length) {
       throw new BadRequestException('cv_agent_public_profile_proposal_missing');
     }
-    const result = await this.cvService.saveHelperProfile(userId, profile);
+    const publicProfile = this.asRecord(profile.publicProfile || profile);
+    const result = await this.cvService.saveHelperProfile(userId, publicProfile);
     session.pendingPublicProfile = null;
     session.pendingPublicProfileSummary = '';
     session.markModified('pendingPublicProfile');
@@ -262,13 +269,15 @@ export class CvAgentService {
       revisionInstruction?: string;
     }
   ) {
-    const [profile, session] = await Promise.all([this.profile(userId), this.sessionDocument(userId)]);
+    const [profile, session] = await Promise.all([
+      this.profile(userId),
+      this.sessionDocument(userId)
+    ]);
     const snapshot = this.asRecord(document.agentSnapshot);
     const answers = this.asAnswers(snapshot.answers);
     const cvLang = options.cvLang || (document.cvLang as 'fr' | 'en') || 'fr';
     const letterLang = options.letterLang || (document.letterLang as 'fr' | 'en') || 'fr';
     const includeLetter = options.includeLetter ?? document.includeLetter;
-    const previousDraft = this.asDraft(snapshot.draft);
     const result = await this.generator.generate({
       profile,
       messages: session.messages || [],
@@ -282,7 +291,7 @@ export class CvAgentService {
       letterLang,
       selector: options.selector || document.selector,
       revisionInstruction: options.revisionInstruction,
-      previousDraft
+      previousDraft: this.asDraft(snapshot.draft)
     });
     document.cvLang = cvLang;
     document.letterLang = letterLang;
@@ -306,17 +315,30 @@ export class CvAgentService {
   }
 
   private async profile(userId: string): Promise<JsonRecord> {
-    const helperProfile = await this.cvService.getHelperProfile(userId);
-    if (!helperProfile || typeof helperProfile !== 'object' || Array.isArray(helperProfile)) return {};
-    const profile = (helperProfile as JsonRecord).profile;
-    return profile && typeof profile === 'object' && !Array.isArray(profile) ? (profile as JsonRecord) : {};
+    const [helperProfile, privateKnowledge] = await Promise.all([
+      this.cvService.getHelperProfile(userId),
+      this.knowledgeService.get(userId)
+    ]);
+    const helperRecord = this.asRecord(helperProfile);
+    const publicProfile = this.asRecord(helperRecord.profile);
+    if (!privateKnowledge) return publicProfile;
+    return {
+      ...publicProfile,
+      privateKnowledge: {
+        version: privateKnowledge.version,
+        profile: privateKnowledge.profile,
+        criteria: privateKnowledge.criteria,
+        memory: privateKnowledge.memory,
+        workflow: privateKnowledge.workflow,
+        historicalReferences: privateKnowledge.historicalReferences
+      }
+    };
   }
 
   private async sessionDocument(userId: string): Promise<CvAgentSessionDocument> {
     const ownerId = this.objectId(userId);
     const existing = await this.sessions.findOne({ userId: ownerId }).exec();
-    if (existing) return existing;
-    return this.sessions.create({
+    return existing || this.sessions.create({
       userId: ownerId,
       messages: [],
       pendingPublicProfile: null,
@@ -342,7 +364,9 @@ export class CvAgentService {
   private mergeAnswers(current: CvAgentAnswer[], incoming: CvAgentAnswer[]): CvAgentAnswer[] {
     const merged = new Map<string, CvAgentAnswer>();
     for (const answer of [...current, ...incoming]) {
-      const key = answer.questionId !== undefined ? `id:${answer.questionId}` : `question:${answer.question.toLowerCase()}`;
+      const key = answer.questionId !== undefined
+        ? `id:${answer.questionId}`
+        : `question:${answer.question.toLowerCase()}`;
       merged.set(key, answer);
     }
     return [...merged.values()];
@@ -350,24 +374,32 @@ export class CvAgentService {
 
   private asAnswers(value: unknown): CvAgentAnswer[] {
     if (!Array.isArray(value)) return [];
-    return value.map((item) => this.asRecord(item)).map((item) => ({
-      questionId: typeof item.questionId === 'number' ? item.questionId : undefined,
-      question: typeof item.question === 'string' ? item.question : '',
-      answer: typeof item.answer === 'string' ? item.answer : ''
-    })).filter((item) => item.question && item.answer);
+    return value
+      .map((item) => this.asRecord(item))
+      .map((item) => ({
+        questionId: typeof item.questionId === 'number' ? item.questionId : undefined,
+        question: typeof item.question === 'string' ? item.question : '',
+        answer: typeof item.answer === 'string' ? item.answer : ''
+      }))
+      .filter((item) => item.question && item.answer);
   }
 
   private asDraft(value: unknown): CvAgentDraft | undefined {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-    return value as CvAgentDraft;
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value as CvAgentDraft
+      : undefined;
   }
 
   private asRecord(value: unknown): JsonRecord {
-    return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : {};
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value as JsonRecord
+      : {};
   }
 
   private markGeneratedFields(document: CvApplicationDocument): void {
-    for (const field of ['analysis', 'targetedCv', 'questions', 'agentSnapshot']) document.markModified(field);
+    for (const field of ['analysis', 'targetedCv', 'questions', 'agentSnapshot']) {
+      document.markModified(field);
+    }
   }
 
   private serializeSession(session: CvAgentSessionDocument) {
