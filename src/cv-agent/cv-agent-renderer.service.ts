@@ -208,10 +208,29 @@ ${this.escape(fullName)}
   }
 
   private languages(profile: JsonRecord): string {
+    const importedLanguages = this.asRecord(this.importedProfile(profile).languages);
+    const factual = Object.entries(importedLanguages)
+      .map(([language, value]) => {
+        const details = this.asRecord(value);
+        const rawLevel = details.cv_level;
+        const level = typeof rawLevel === 'number'
+          ? Math.max(1, Math.min(5, Math.round(rawLevel)))
+          : this.asString(details.level).toLowerCase() === 'native'
+            ? 5
+            : 0;
+        return { language, level };
+      })
+      .filter((item) => item.language);
+    if (factual.length) {
+      return factual.slice(0, 6).map((item) => item.level > 0
+        ? `\\cvskill{${this.escape(item.language)}}{${item.level}}`
+        : `\\cvtag{${this.escape(item.language)}}`
+      ).join('\n\\divider\n');
+    }
     const skills = this.asRecord(profile.skills);
     const languages = this.asStringArray(skills.languages);
     if (!languages.length) return '\\small{Non renseigné}';
-    return languages.slice(0, 6).map((language, index) => `\\cvskill{${this.escape(language)}}{${Math.max(1, 5 - index)}}`).join('\n\\divider\n');
+    return languages.slice(0, 6).map((language) => `\\cvtag{${this.escape(language)}}`).join('\n');
   }
 
   private education(profile: JsonRecord): string {
@@ -224,9 +243,15 @@ ${this.escape(fullName)}
   }
 
   private training(profile: JsonRecord): string {
-    const interests = this.asStringArray(profile.interests);
-    if (!interests.length) return '\\small{Formation professionnelle continue en logiciel, données, IA et systèmes.}';
-    return this.itemize(interests.slice(0, 6));
+    const imported = this.importedProfile(profile);
+    const training = [
+      ...this.asStringArray(profile.professionalTraining),
+      ...this.asStringArray(profile.training),
+      ...this.asStringArray(imported.professional_training),
+      ...this.asStringArray(imported.training),
+      ...this.asStringArray(imported.certifications)
+    ].filter((item, index, items) => items.indexOf(item) === index);
+    return training.length ? this.itemize(training.slice(0, 6)) : '\\small{Non renseigné}';
   }
 
   private itemize(items: string[]): string {
@@ -278,6 +303,12 @@ ${this.escape(fullName)}
 
   private asRecord(value: unknown): JsonRecord {
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : {};
+  }
+
+  private importedProfile(profile: JsonRecord): JsonRecord {
+    const privateKnowledge = this.asRecord(profile.privateKnowledge);
+    const privateProfile = this.asRecord(privateKnowledge.profile);
+    return this.asRecord(privateProfile.importedProfile);
   }
 
   private asRecordArray(value: unknown): JsonRecord[] {

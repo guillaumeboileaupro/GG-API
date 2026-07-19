@@ -21,7 +21,19 @@ const profile = {
     { school: 'Université Côte d’Azur', degree: 'Doctorat', field: 'Physique', startDate: '2018', endDate: '2021', location: 'Nice' }
   ],
   skills: { languages: ['English', 'Spanish'] },
-  interests: ['Machine learning', 'Logiciel scientifique']
+  interests: ['Machine learning', 'Logiciel scientifique'],
+  professionalTraining: ['Formation spatiale LISA'],
+  privateKnowledge: {
+    profile: {
+      importedProfile: {
+        languages: {
+          French: { level: 'native', status: 'confirmed' },
+          English: { cv_level: 4, status: 'confirmed' },
+          Spanish: { cv_level: 2, status: 'confirmed' }
+        }
+      }
+    }
+  }
 };
 
 const draft: CvAgentDraft = {
@@ -59,7 +71,10 @@ describe('CvAgentRendererService', () => {
     expect(tex).toContain('\\github{guillaumeboileaupro}');
     expect(tex).toContain('\\cvevent{\\textbf{Ingénieur R\\&D}}{CNES}{2023 à 2025}{Nice}');
     expect(tex).toContain('2021 à aujourd’hui');
-    expect(tex).toContain('\\cvskill{English}{5}');
+    expect(tex).toContain('\\cvskill{French}{5}');
+    expect(tex).toContain('\\cvskill{English}{4}');
+    expect(tex).toContain('\\cvskill{Spanish}{2}');
+    expect(tex).toContain('Formation spatiale LISA');
     expect(tex).toContain('\\cvevent{Doctorat — Physique}{Université Côte d’Azur}{2018 à 2021}{Nice}');
     expect(tex).toContain('\\cvtag{E}');
     expect(tex).not.toContain('\\input{');
@@ -91,7 +106,16 @@ describe('CvAgentRendererService', () => {
     const minimal = { identity: { fullName: 'Guillaume', links: {} }, experience: profile.experience, skills: {}, education: [] };
     const tex = service.renderCv(minimal, draft);
     expect(tex).toContain('\\small{Non renseigné}');
-    expect(tex).toContain('Formation professionnelle continue');
+    expect(tex).not.toContain('Formation professionnelle continue');
+  });
+
+  it('does not invent language levels from list position or use interests as training', () => {
+    const tex = service.renderCv({ ...profile, privateKnowledge: {}, professionalTraining: [], training: [] }, draft);
+
+    expect(tex).toContain('\\cvtag{English}');
+    expect(tex).toContain('\\cvtag{Spanish}');
+    expect(tex).not.toContain('\\cvskill{English}{5}');
+    expect(tex).not.toContain('Machine learning');
   });
 
   it('rejects unknown experience and project source identifiers', () => {
@@ -128,6 +152,6 @@ describe('CvAgentRendererService', () => {
     const tex = service.renderCv(custom, customDraft);
     expect(tex).toContain('\\cvevent{\\textbf{Role}}{Company}{}{}');
     expect(tex).toContain('\\cvevent{Degree}{School}{}{}');
-    expect(tex).toContain('\\cvskill{English}{5}');
+    expect(tex).toContain('\\cvskill{English}{4}');
   });
 });
