@@ -26,6 +26,16 @@ export class CvAgentController {
     return this.cvAgentService.models();
   }
 
+  @Get('knowledge')
+  knowledge(@CurrentUser() user: { userId: string }) {
+    return this.cvAgentService.knowledgeSummary(user.userId);
+  }
+
+  @Post('knowledge/reimport')
+  reimportKnowledge(@CurrentUser() user: { userId: string }) {
+    return this.cvAgentService.reimportKnowledge(user.userId);
+  }
+
   @Get('session')
   getSession(@CurrentUser() user: { userId: string }) {
     return this.cvAgentService.getSession(user.userId);
@@ -114,6 +124,30 @@ export class CvAgentController {
     const document = await this.cvAgentService.download(user.userId, id, 'letter');
     return new StreamableFile(document.buffer, {
       type: 'application/pdf',
+      disposition: `attachment; filename="${document.filename}"`
+    });
+  }
+
+  @Get(':id/download/cv-source')
+  async downloadCvSource(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string
+  ) {
+    const document = await this.cvAgentService.downloadSource(user.userId, id, 'cv');
+    return new StreamableFile(document.buffer, {
+      type: 'application/x-tex',
+      disposition: `attachment; filename="${document.filename}"`
+    });
+  }
+
+  @Get(':id/download/letter-source')
+  async downloadLetterSource(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string
+  ) {
+    const document = await this.cvAgentService.downloadSource(user.userId, id, 'letter');
+    return new StreamableFile(document.buffer, {
+      type: 'application/x-tex',
       disposition: `attachment; filename="${document.filename}"`
     });
   }
