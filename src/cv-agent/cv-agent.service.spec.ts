@@ -2,6 +2,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Model } from 'mongoose';
 import { CvService } from '../cv/cv.service';
 import { CvAgentDraft, CvAgentGeneratorService } from './cv-agent-generator.service';
+import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
 import { CvAgentService } from './cv-agent.service';
@@ -41,6 +42,24 @@ const draft: CvAgentDraft = {
     skillGroups: [1, 2, 3, 4, 5].map((index) => ({ title: `Groupe ${index}`, skills: ['A', 'B', 'C', 'D', 'E'] }))
   },
   coverLetterBody: 'Lettre ciblée'
+};
+
+const knowledgeContext = {
+  decisionProfile: { structured: {}, sourceDocuments: [] },
+  memoryFacts: [],
+  workflowRules: { factualOnly: true },
+  references: [
+    {
+      sourceId: 'cv-reference',
+      filename: 'CV_reference.tex',
+      sourcePath: 'CV_reference.tex',
+      tagline: 'Référence',
+      score: 4,
+      plainText: 'Référence dense',
+      metrics: { characters: 1000, lines: 40, bulletLikeLines: 20 }
+    }
+  ],
+  sourceDigest: 'knowledge-digest'
 };
 
 function applicationDocument(overrides: Partial<CvApplicationDocument> = {}): CvApplicationDocument {
@@ -104,6 +123,13 @@ describe('CvAgentService', () => {
   };
   let renderer: { renderCv: jest.Mock; renderLetter: jest.Mock };
   let latex: { compile: jest.Mock };
+  let knowledge: {
+    assertOwner: jest.Mock;
+    ensure: jest.Mock;
+    summary: jest.Mock;
+    reimport: jest.Mock;
+    context: jest.Mock;
+  };
   let service: CvAgentService;
 
   beforeEach(() => {
@@ -143,18 +169,29 @@ describe('CvAgentService', () => {
       renderLetter: jest.fn().mockReturnValue('\\documentclass{article}\\begin{document}Lettre\\end{document}')
     };
     latex = { compile: jest.fn().mockResolvedValue(Buffer.from('pdf')) };
+    knowledge = {
+      assertOwner: jest.fn().mockResolvedValue(undefined),
+      ensure: jest.fn().mockResolvedValue({}),
+      summary: jest.fn().mockResolvedValue({ ownerOnly: true, historicalCvs: 1 }),
+      reimport: jest.fn().mockResolvedValue({}),
+      context: jest.fn().mockResolvedValue(knowledgeContext)
+    };
     service = new CvAgentService(
       applications as unknown as Model<CvApplicationDocument>,
       sessions as unknown as Model<CvAgentSessionDocument>,
       cvService as unknown as CvService,
       generator as unknown as CvAgentGeneratorService,
       renderer as unknown as CvAgentRendererService,
-      latex as unknown as CvAgentLatexService
+      latex as unknown as CvAgentLatexService,
+      knowledge as unknown as CvAgentKnowledgeService
     );
   });
 
-  it('delegates the model registry and lists owned applications', async () => {
+  it('delegates model and knowledge registries and lists owned applications', async () => {
     expect(service.models()).toEqual({ active_selector: 'gemini:model', options: [] });
+    await expect(service.knowledgeSummary(userId)).resolves.toEqual({ ownerOnly: true, historicalCvs: 1 });
+    await expect(service.reimportKnowledge(userId)).resolves.toEqual({ ownerOnly: true, historicalCvs: 1 });
+    expect(knowledge.reimport).toHaveBeenCalledWith(userId);
     await expect(service.list(userId)).resolves.toEqual([expect.objectContaining({ id: applicationId, engine: 'typescript' })]);
     await expect(service.get(userId, applicationId)).resolves.toEqual(expect.objectContaining({ id: applicationId }));
   });
@@ -206,7 +243,8 @@ describe('CvAgentService', () => {
       includeLetter: false,
       variant: 'targeted',
       status: 'draft',
-      cvTex: ''
+      cvTex: '',
+      agentSnapshot: expect.objectContaining({ knowledgeDigest: 'knowledge-digest' })
     }));
     expect(result.questions).toHaveLength(1);
   });
@@ -257,7 +295,10 @@ describe('CvAgentService', () => {
       engine: 'typescript',
       cvDownloadReady: true,
       letterDownloadReady: true,
-      coverLetter: 'Lettre ciblée'
+      sourceDownloadReady: true,
+      coverLetter: 'Lettre ciblée',
+      knowledgeDigest: 'knowledge-digest',
+      editorialReferences: [expect.objectContaining({ filename: 'CV_reference.tex' })]
     }));
   });
 
@@ -276,7 +317,7 @@ describe('CvAgentService', () => {
     expect(result.letterDownloadReady).toBe(false);
   });
 
-  it('compiles stored renderer output on download', async () => {
+  it('compiles PDFs and returns stored TeX sources on download', async () => {
     application.cvTex = '\\documentclass{altacv}\\begin{document}CV\\end{document}';
     application.letterTex = '\\documentclass{article}\\begin{document}Letter\\end{document}';
     await expect(service.download(userId, applicationId, 'cv')).resolves.toEqual({
@@ -287,12 +328,21 @@ describe('CvAgentService', () => {
       buffer: Buffer.from('pdf'),
       filename: 'example-engineer-lettre.pdf'
     });
+    await expect(service.downloadSource(userId, applicationId, 'cv')).resolves.toEqual({
+      buffer: Buffer.from(application.cvTex, 'utf8'),
+      filename: 'example-engineer-CV.tex'
+    });
+    await expect(service.downloadSource(userId, applicationId, 'letter')).resolves.toEqual({
+      buffer: Buffer.from(application.letterTex, 'utf8'),
+      filename: 'example-engineer-lettre.tex'
+    });
     expect(latex.compile).toHaveBeenNthCalledWith(1, application.cvTex, 'cv');
     expect(latex.compile).toHaveBeenNthCalledWith(2, application.letterTex, 'letter');
   });
 
-  it('rejects a download before generation', async () => {
+  it('rejects downloads before generation', async () => {
     await expect(service.download(userId, applicationId, 'cv')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.downloadSource(userId, applicationId, 'cv')).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('prepares and explicitly applies a public profile proposal', async () => {
@@ -333,10 +383,15 @@ describe('CvAgentService', () => {
     await expect(service.get(userId, applicationId)).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('serializes legacy defaults and accepts a missing helper profile', async () => {
+  it('serializes legacy defaults and builds a safe private profile without a helper profile', async () => {
     cvService.getHelperProfile.mockResolvedValueOnce(null);
     await service.analyze(userId, { company: 'Example', role: 'Engineer', offerText: 'x'.repeat(60) });
-    expect(generator.analyze).toHaveBeenCalledWith(expect.objectContaining({ profile: {} }));
+    expect(generator.analyze).toHaveBeenCalledWith(expect.objectContaining({
+      profile: expect.objectContaining({
+        identity: expect.objectContaining({ fullName: 'Guillaume Boileau' }),
+        privateKnowledge: expect.objectContaining({ workflowRules: { factualOnly: true } })
+      })
+    }));
 
     const legacy = applicationDocument({
       offerUrl: undefined,
@@ -353,7 +408,8 @@ describe('CvAgentService', () => {
     const [result] = await service.list(userId);
     expect(result).toEqual(expect.objectContaining({
       offerUrl: '', model: '', questions: [], templateName: 'AltaCV', notes: '',
-      cvDownloadReady: false, letterDownloadReady: false, createdAt: '', updatedAt: ''
+      cvDownloadReady: false, letterDownloadReady: false, sourceDownloadReady: false,
+      editorialReferences: [], knowledgeDigest: '', createdAt: '', updatedAt: ''
     }));
   });
 });
