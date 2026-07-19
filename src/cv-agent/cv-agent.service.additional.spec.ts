@@ -13,6 +13,8 @@ import { CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
 
 const userId = '507f1f77bcf86cd799439011';
 const applicationId = '507f1f77bcf86cd799439012';
+const cvTex = '\\documentclass{altacv}CV';
+const letterTex = '\\documentclass{article}Lettre';
 
 function buildService(options: {
   application?: Partial<CvApplicationDocument>;
@@ -24,8 +26,8 @@ function buildService(options: {
     id: applicationId,
     company: 'Éxample SAS',
     role: 'Ingénieur signal',
-    cvTex: '\\documentclass{altacv}CV',
-    letterTex: '\\documentclass{article}Lettre',
+    cvTex,
+    letterTex,
     ...options.application
   } as unknown as CvApplicationDocument;
   const applications = {
@@ -100,14 +102,14 @@ describe('CvAgentService additional coverage', () => {
   });
 
   it('downloads stored CV and letter TeX sources', async () => {
-    const { service, application } = buildService();
+    const { service } = buildService();
 
     await expect(service.downloadTex(userId, applicationId, 'cv')).resolves.toEqual({
-      buffer: Buffer.from(application.cvTex, 'utf-8'),
+      buffer: Buffer.from(cvTex, 'utf-8'),
       filename: 'example-sas-ingenieur-signal-CV.tex'
     });
     await expect(service.downloadTex(userId, applicationId, 'letter')).resolves.toEqual({
-      buffer: Buffer.from(application.letterTex, 'utf-8'),
+      buffer: Buffer.from(letterTex, 'utf-8'),
       filename: 'example-sas-ingenieur-signal-lettre.tex'
     });
   });
