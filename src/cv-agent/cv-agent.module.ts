@@ -10,6 +10,7 @@ import { CvAgentEnhancedGeneratorService } from './cv-agent-enhanced-generator.s
 import { CvAgentGeneratorService } from './cv-agent-generator.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
+import { CvAgentLegacyMemoryImportService } from './cv-agent-legacy-memory-import.service';
 import { CvAgentMemoryLearningService } from './cv-agent-memory-learning.service';
 import { CvAgentPrivateProfileBootstrap } from './cv-agent-private-profile.bootstrap';
 import { CvAgentProviderService } from './cv-agent-provider.service';
@@ -37,6 +38,7 @@ const mongoModels = MongooseModule.forFeature([
     CvAgentProviderService,
     CvAgentDeterministicMatchService,
     CvAgentMemoryLearningService,
+    CvAgentLegacyMemoryImportService,
     { provide: CvAgentGeneratorService, useClass: CvAgentEnhancedGeneratorService },
     CvAgentRendererService,
     CvAgentLatexService,
