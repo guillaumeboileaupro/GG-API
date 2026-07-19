@@ -16,21 +16,21 @@ export type CvAgentAnalysis = {
   keywords: string[];
   requiredSkills: string[];
   strengths: string[];
-  transferableSkills: string[];
+  transferableSkills?: string[];
   gaps: string[];
-  blockers: string[];
+  blockers?: string[];
   recommendations: string[];
-  verdict: string;
-  matchLevel: string;
-  recommendedPositioning: string;
-  score: number;
-  profileScore: number;
-  criteriaScore: number;
-  geographyScore: number;
-  priority: 'forte' | 'moyenne' | 'faible';
-  competencyDecisions: CvAgentCompetencyDecision[];
-  evidenceFacts: Array<Record<string, unknown>>;
-  warnings: string[];
+  verdict?: string;
+  matchLevel?: string;
+  recommendedPositioning?: string;
+  score?: number;
+  profileScore?: number;
+  criteriaScore?: number;
+  geographyScore?: number;
+  priority?: 'forte' | 'moyenne' | 'faible';
+  competencyDecisions?: CvAgentCompetencyDecision[];
+  evidenceFacts?: Array<Record<string, unknown>>;
+  warnings?: string[];
 };
 
 export type CvAgentExperience = {
