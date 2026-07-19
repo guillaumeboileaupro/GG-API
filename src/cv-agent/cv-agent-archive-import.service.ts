@@ -1,13 +1,16 @@
-import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
 import { execFile } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { promisify } from 'util';
+import { Model, Types } from 'mongoose';
 import { UsersService } from '../users/users.service';
 import { CvAgentKnowledgeService, CvAgentLearnedFact } from './cv-agent-knowledge.service';
 import { corpusTokens, historicalCvFragments, historicalCvTagline, plainLatexText } from './cv-agent-corpus';
+import { CvAgentSession, CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
 import { CvAgentSourceKind } from './schemas/cv-agent-source.schema';
 import { CvAgentSourceService, ImportedCvAgentSource } from './cv-agent-source.service';
 
@@ -55,7 +58,8 @@ export class CvAgentArchiveImportService {
   constructor(
     private readonly sourceService: CvAgentSourceService,
     private readonly usersService: UsersService,
-    private readonly knowledgeService: CvAgentKnowledgeService
+    private readonly knowledgeService: CvAgentKnowledgeService,
+    @Optional() @InjectModel(CvAgentSession.name) private readonly sessions?: Model<CvAgentSessionDocument>
   ) {}
 
   async importZip(userId: string, file: Express.Multer.File, dryRun = false): Promise<ImportSummary> {
@@ -198,6 +202,7 @@ export class CvAgentArchiveImportService {
       historicalReferences
     });
     await this.knowledgeService.appendLearnedFacts(userId, learnedFacts);
+    await this.importActiveConversation(userId, legacySqlite?.chatMessages || []);
   }
 
   private structuredSummary(sources: ImportedCvAgentSource[]): { facts: number; competencies: number } {
@@ -228,7 +233,7 @@ export class CvAgentArchiveImportService {
     const firstSegments = new Set(paths.map((path) => path.split('/')[0]).filter(Boolean));
     if (firstSegments.size !== 1) return '';
     const [root] = Array.from(firstSegments);
-    if (['applications', 'docs', 'job_agent', 'profile', 'scripts', 'templates', 'tests'].includes(root.toLowerCase())) return '';
+    if (['applications', 'data', 'docs', 'job_agent', 'profile', 'scripts', 'templates', 'tests'].includes(root.toLowerCase())) return '';
     return paths.some((path) => path.startsWith(`${root}/`)) ? `${root}/` : '';
   }
 
@@ -320,6 +325,27 @@ export class CvAgentArchiveImportService {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  }
+
+  private async importActiveConversation(userId: string, chatMessages: JsonRecord[]): Promise<void> {
+    if (!this.sessions || !chatMessages.length) return;
+    const normalized = chatMessages
+      .slice()
+      .reverse()
+      .map((item) => ({
+        role: this.text(item.role) === 'assistant' ? 'assistant' as const : 'user' as const,
+        content: this.text(item.content),
+        createdAt: this.text(item.created_at || item.createdAt) || new Date().toISOString()
+      }))
+      .filter((item) => item.content)
+      .slice(-100);
+    if (!normalized.length) return;
+    const ownerId = new Types.ObjectId(userId);
+    await this.sessions.updateOne(
+      { userId: ownerId },
+      { $set: { userId: ownerId, messages: normalized } },
+      { upsert: true }
+    ).exec();
   }
 
   private async querySqlite(databasePath: string, sql: string): Promise<JsonRecord[]> {

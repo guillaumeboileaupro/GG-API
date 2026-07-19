@@ -32,9 +32,13 @@ describe('CvAgentArchiveImportService', () => {
     upsert: jest.fn().mockResolvedValue(undefined),
     appendLearnedFacts: jest.fn().mockResolvedValue(undefined)
   };
+  const sessions = {
+    updateOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(undefined) })
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
+    sessions.updateOne.mockReturnValue({ exec: jest.fn().mockResolvedValue(undefined) });
     process.env.CV_AGENT_PRIVATE_OWNER_EMAIL = 'guillaume@example.test';
   });
 
@@ -47,7 +51,8 @@ describe('CvAgentArchiveImportService', () => {
     const instance = new CvAgentArchiveImportService(
       sourceService as unknown as CvAgentSourceService,
       usersService as unknown as UsersService,
-      knowledgeService as unknown as CvAgentKnowledgeService
+      knowledgeService as unknown as CvAgentKnowledgeService,
+      sessions as never
     );
     jest.spyOn(instance as unknown as { zipLib: () => unknown }, 'zipLib').mockReturnValue({
       unzipSync: () => entries,
@@ -173,6 +178,38 @@ describe('CvAgentArchiveImportService', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it('loads the most recent legacy SQLite chat messages into the active session', async () => {
+    const instance = service({ 'data/profile.db': Buffer.from('SQLite format 3') });
+    const sqliteSpy = jest.spyOn(instance as never, 'importLegacySqlite') as jest.SpyInstance;
+    sqliteSpy.mockResolvedValue({
+      path: 'data/profile.db',
+      checksum: 'fixture',
+      facts: [],
+      factTags: [],
+      offers: [],
+      questions: [],
+      matches: [],
+      chatMessages: [
+        { role: 'user', content: 'Question récente', created_at: '2026-01-02' },
+        { role: 'assistant', content: 'Réponse ancienne', created_at: '2026-01-01' }
+      ]
+    });
+
+    await instance.importZip(userId, file());
+
+    expect(sessions.updateOne).toHaveBeenCalledWith(
+      { userId: expect.anything() },
+      { $set: {
+        userId: expect.anything(),
+        messages: [
+          { role: 'assistant', content: 'Réponse ancienne', createdAt: '2026-01-01' },
+          { role: 'user', content: 'Question récente', createdAt: '2026-01-02' }
+        ]
+      } },
+      { upsert: true }
+    );
   });
 
   it('rejects unsafe paths and non-owner imports', async () => {
