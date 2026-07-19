@@ -41,8 +41,12 @@ export class CvAgentService {
 
   models() { return this.generator.models(); }
 
-  sourceStatus(userId: string) {
-    return this.sourceService?.status(userId) ?? Promise.resolve(this.emptySourceStatus());
+  async sourceStatus(userId: string) {
+    const [sources, knowledge] = await Promise.all([
+      this.sourceService?.status(userId) ?? Promise.resolve(this.emptySourceStatus()),
+      this.knowledgeService?.summary(userId) ?? Promise.resolve({ version: '', facts: 0, competencies: 0, historicalReferences: 0 })
+    ]);
+    return { ...sources, knowledge };
   }
 
   syncSources(userId: string) {

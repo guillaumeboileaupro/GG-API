@@ -46,6 +46,25 @@ export class CvAgentKnowledgeService {
     };
   }
 
+  async summary(userId: string): Promise<Record<string, number | string>> {
+    const document = await this.knowledge.findOne({ userId: this.objectId(userId) }).lean().exec();
+    if (!document) return { version: '', facts: 0, competencies: 0, historicalReferences: 0 };
+    const memory = this.record(document.memory);
+    const profile = this.record(document.profile);
+    const importedArchive = this.record(memory.importedArchive);
+    const importedSeedFacts = Array.isArray(memory.importedSeedFacts) ? memory.importedSeedFacts : [];
+    const learnedFacts = Array.isArray(memory.learnedFacts) ? memory.learnedFacts : [];
+    const competencies = typeof importedArchive.competencies === 'number'
+      ? importedArchive.competencies
+      : Object.keys(this.record(profile.competencies)).length;
+    return {
+      version: String(document.version || ''),
+      facts: Math.max(importedSeedFacts.length, learnedFacts.length),
+      competencies,
+      historicalReferences: Array.isArray(document.historicalReferences) ? document.historicalReferences.length : 0
+    };
+  }
+
   async upsert(userId: string, payload: CvAgentKnowledgePayload): Promise<void> {
     const ownerId = this.objectId(userId);
     const model = this.knowledge as Model<CvAgentKnowledgeDocument> & { findOne?: Model<CvAgentKnowledgeDocument>['findOne'] };
