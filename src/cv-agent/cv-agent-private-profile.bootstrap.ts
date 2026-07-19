@@ -1,7 +1,14 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { CvService } from '../cv/cv.service';
 import { UsersService } from '../users/users.service';
+import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
+import { GUILLAUME_PRIVATE_CRITERIA } from './guillaume-private-criteria';
+import { GUILLAUME_PRIVATE_MEMORY } from './guillaume-private-memory';
 import { GUILLAUME_PRIVATE_PROFILE, PRIVATE_PROFILE_VERSION } from './guillaume-private-profile';
+import {
+  GUILLAUME_HISTORICAL_REFERENCE_RULES,
+  GUILLAUME_PRIVATE_WORKFLOW
+} from './guillaume-private-workflow';
 
 @Injectable()
 export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
@@ -9,7 +16,8 @@ export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
 
   constructor(
     private readonly usersService: UsersService,
-    private readonly cvService: CvService
+    private readonly cvService: CvService,
+    private readonly knowledgeService: CvAgentKnowledgeService
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -25,22 +33,18 @@ export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
       return;
     }
 
-    const current = await this.cvService.getHelperProfile(owner.id);
+    const ownerId = owner.id;
+    const current = await this.cvService.getHelperProfile(ownerId);
     const currentProfile = current && typeof current === 'object' && !Array.isArray(current)
       ? (current as { profile?: unknown }).profile
       : undefined;
     const profileRecord = currentProfile && typeof currentProfile === 'object' && !Array.isArray(currentProfile)
-      ? (currentProfile as Record<string, unknown>)
+      ? currentProfile as Record<string, unknown>
       : {};
+    const identityRecord = this.record(profileRecord.identity);
+    const contactRecord = this.record(profileRecord.contact);
 
-    const identityRecord = profileRecord.identity && typeof profileRecord.identity === 'object' && !Array.isArray(profileRecord.identity)
-      ? (profileRecord.identity as Record<string, unknown>)
-      : {};
-    const contactRecord = profileRecord.contact && typeof profileRecord.contact === 'object' && !Array.isArray(profileRecord.contact)
-      ? (profileRecord.contact as Record<string, unknown>)
-      : {};
-
-    await this.cvService.saveHelperProfile(owner.id, {
+    const mergedProfile = {
       ...GUILLAUME_PRIVATE_PROFILE,
       identity: {
         ...GUILLAUME_PRIVATE_PROFILE.identity,
@@ -49,17 +53,31 @@ export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
         photoUrl: typeof identityRecord.photoUrl === 'string' ? identityRecord.photoUrl : undefined,
         links: {
           ...GUILLAUME_PRIVATE_PROFILE.identity.links,
-          ...(identityRecord.links && typeof identityRecord.links === 'object' && !Array.isArray(identityRecord.links)
-            ? identityRecord.links as Record<string, string>
-            : {})
+          ...this.record(identityRecord.links)
         }
       },
       contact: {
         ...GUILLAUME_PRIVATE_PROFILE.contact,
         publicEmail: typeof contactRecord.publicEmail === 'string' ? contactRecord.publicEmail : undefined
       }
+    };
+
+    await this.cvService.saveHelperProfile(ownerId, mergedProfile);
+    await this.knowledgeService.upsert(ownerId, {
+      version: PRIVATE_PROFILE_VERSION,
+      profile: mergedProfile as unknown as Record<string, unknown>,
+      criteria: GUILLAUME_PRIVATE_CRITERIA,
+      memory: GUILLAUME_PRIVATE_MEMORY,
+      workflow: GUILLAUME_PRIVATE_WORKFLOW,
+      historicalReferences: GUILLAUME_HISTORICAL_REFERENCE_RULES
     });
 
     this.logger.log(`Private CV knowledge ${PRIVATE_PROFILE_VERSION} seeded for the configured owner only.`);
+  }
+
+  private record(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : {};
   }
 }
