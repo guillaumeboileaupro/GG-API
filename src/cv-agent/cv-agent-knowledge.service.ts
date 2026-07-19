@@ -32,8 +32,7 @@ export class CvAgentKnowledgeService {
   ) {}
 
   async get(userId: string): Promise<CvAgentKnowledgePayload | null> {
-    const ownerId = this.objectId(userId);
-    const document = await this.knowledge.findOne({ userId: ownerId }).lean().exec();
+    const document = await this.knowledge.findOne({ userId: this.objectId(userId) }).lean().exec();
     if (!document) return null;
     return {
       version: document.version,
@@ -51,38 +50,52 @@ export class CvAgentKnowledgeService {
     const ownerId = this.objectId(userId);
     const existing = await this.knowledge.findOne({ userId: ownerId }).lean().exec();
     const existingMemory = this.record(existing?.memory);
-    const learnedFacts = Array.isArray(existingMemory.learnedFacts) ? existingMemory.learnedFacts : [];
     await this.knowledge.updateOne(
       { userId: ownerId },
-      {
-        $set: {
-          version: payload.version,
-          profile: payload.profile,
-          criteria: payload.criteria,
-          memory: { ...payload.memory, learnedFacts },
-          workflow: payload.workflow,
-          historicalReferences: payload.historicalReferences
-        }
-      },
+      { $set: {
+        version: payload.version,
+        profile: payload.profile,
+        criteria: payload.criteria,
+        memory: { ...payload.memory, ...this.persistentMemory(existingMemory) },
+        workflow: payload.workflow,
+        historicalReferences: payload.historicalReferences
+      } },
       { upsert: true }
     ).exec();
   }
 
   async appendLearnedFacts(userId: string, incoming: CvAgentLearnedFact[]): Promise<void> {
     if (!incoming.length) return;
-    const ownerId = this.objectId(userId);
-    const document = await this.knowledge.findOne({ userId: ownerId }).exec();
-    if (!document) throw new NotFoundException('cv_agent_private_knowledge_not_found');
+    const document = await this.document(userId);
     const memory = this.record(document.memory);
-    const current = Array.isArray(memory.learnedFacts)
-      ? memory.learnedFacts.map((item) => this.record(item))
-      : [];
+    const current = Array.isArray(memory.learnedFacts) ? memory.learnedFacts.map((item) => this.record(item)) : [];
     const index = new Map<string, Record<string, unknown>>();
     for (const fact of current) index.set(this.factIdentity(fact), fact);
     for (const fact of incoming) index.set(this.factIdentity(fact), fact as unknown as Record<string, unknown>);
     document.memory = { ...memory, learnedFacts: [...index.values()].slice(-1000) };
     document.markModified('memory');
     await document.save();
+  }
+
+  async mergeMemory(userId: string, patch: Record<string, unknown>): Promise<void> {
+    const document = await this.document(userId);
+    document.memory = { ...this.record(document.memory), ...patch };
+    document.markModified('memory');
+    await document.save();
+  }
+
+  private async document(userId: string): Promise<CvAgentKnowledgeDocument> {
+    const document = await this.knowledge.findOne({ userId: this.objectId(userId) }).exec();
+    if (!document) throw new NotFoundException('cv_agent_private_knowledge_not_found');
+    return document;
+  }
+
+  private persistentMemory(memory: Record<string, unknown>): Record<string, unknown> {
+    const result: Record<string, unknown> = {};
+    for (const key of ['learnedFacts', 'legacyProfileDb', 'legacyImport']) {
+      if (memory[key] !== undefined) result[key] = memory[key];
+    }
+    return result;
   }
 
   private factIdentity(value: Record<string, unknown>): string {
@@ -97,8 +110,6 @@ export class CvAgentKnowledgeService {
   }
 
   private record(value: unknown): Record<string, unknown> {
-    return value && typeof value === 'object' && !Array.isArray(value)
-      ? value as Record<string, unknown>
-      : {};
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   }
 }
