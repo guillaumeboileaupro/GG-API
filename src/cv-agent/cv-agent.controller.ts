@@ -26,6 +26,16 @@ export class CvAgentController {
     return this.cvAgentService.models();
   }
 
+  @Get('sources/status')
+  sourceStatus(@CurrentUser() user: { userId: string }) {
+    return this.cvAgentService.sourceStatus(user.userId);
+  }
+
+  @Post('sources/sync')
+  syncSources(@CurrentUser() user: { userId: string }) {
+    return this.cvAgentService.syncSources(user.userId);
+  }
+
   @Get('session')
   getSession(@CurrentUser() user: { userId: string }) {
     return this.cvAgentService.getSession(user.userId);
@@ -114,6 +124,30 @@ export class CvAgentController {
     const document = await this.cvAgentService.download(user.userId, id, 'letter');
     return new StreamableFile(document.buffer, {
       type: 'application/pdf',
+      disposition: `attachment; filename="${document.filename}"`
+    });
+  }
+
+  @Get(':id/download/cv/tex')
+  async downloadCvTex(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string
+  ) {
+    const document = await this.cvAgentService.downloadTex(user.userId, id, 'cv');
+    return new StreamableFile(document.buffer, {
+      type: 'application/x-tex; charset=utf-8',
+      disposition: `attachment; filename="${document.filename}"`
+    });
+  }
+
+  @Get(':id/download/letter/tex')
+  async downloadLetterTex(
+    @CurrentUser() user: { userId: string },
+    @Param('id') id: string
+  ) {
+    const document = await this.cvAgentService.downloadTex(user.userId, id, 'letter');
+    return new StreamableFile(document.buffer, {
+      type: 'application/x-tex; charset=utf-8',
       disposition: `attachment; filename="${document.filename}"`
     });
   }
