@@ -4,6 +4,7 @@ import { CvModule } from '../cv/cv.module';
 import { UsersModule } from '../users/users.module';
 import { AdminOnlyGuard } from '../common/admin.guard';
 import { CvAgentController } from './cv-agent.controller';
+import { CvAgentEditorialGuardService } from './cv-agent-editorial-guard.service';
 import { CvAgentGeneratorService } from './cv-agent-generator.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
@@ -36,6 +37,7 @@ import { CvAgentSession, CvAgentSessionSchema } from './schemas/cv-agent-session
     CvAgentGeneratorService,
     CvAgentRendererService,
     CvAgentLatexService,
+    CvAgentEditorialGuardService,
     CvAgentKnowledgeService,
     CvAgentSourceService,
     CvAgentRepositoryImportService,
