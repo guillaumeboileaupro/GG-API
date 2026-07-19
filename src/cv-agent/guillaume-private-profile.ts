@@ -1,6 +1,6 @@
 import { CvProfile } from '../cv/dto/cv-helper-profile.dto';
 
-export const PRIVATE_PROFILE_VERSION = 'cv-repository-2026-07-19';
+export const PRIVATE_PROFILE_VERSION = 'cv-repository-2026-07-19-complete-v1';
 
 export const GUILLAUME_PRIVATE_PROFILE: CvProfile = {
   identity: {
