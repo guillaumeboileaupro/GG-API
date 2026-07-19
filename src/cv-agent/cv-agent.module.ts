@@ -6,6 +6,7 @@ import { AdminOnlyGuard } from '../common/admin.guard';
 import { CvAgentController } from './cv-agent.controller';
 import { CvAgentDeterministicMatchService } from './cv-agent-deterministic-match.service';
 import { CvAgentEditorialGuardService } from './cv-agent-editorial-guard.service';
+import { CvAgentEnhancedGeneratorService } from './cv-agent-enhanced-generator.service';
 import { CvAgentGeneratorService } from './cv-agent-generator.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
@@ -35,10 +36,10 @@ import { CvAgentSession, CvAgentSessionSchema } from './schemas/cv-agent-session
   providers: [
     CvAgentService,
     CvAgentProviderService,
-    CvAgentGeneratorService,
+    CvAgentDeterministicMatchService,
+    { provide: CvAgentGeneratorService, useClass: CvAgentEnhancedGeneratorService },
     CvAgentRendererService,
     CvAgentLatexService,
-    CvAgentDeterministicMatchService,
     CvAgentEditorialGuardService,
     CvAgentKnowledgeService,
     CvAgentSourceService,
