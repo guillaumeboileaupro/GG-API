@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Model } from 'mongoose';
 import { CvService } from '../cv/cv.service';
 import { CvAgentDraft, CvAgentGeneratorService } from './cv-agent-generator.service';
+import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
 import { CvAgentService } from './cv-agent.service';
@@ -110,7 +111,7 @@ describe('CvAgentService legacy fallbacks', () => {
       create: jest.fn().mockImplementation(async (value) => ({ ...applicationDocument(), ...value }))
     };
     const sessions = {
-      findOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(session) }),
+      findOne: jest.fn().mockReturnValue({ exec: jest.fn().mockReturnValue(Promise.resolve(session)) }),
       create: jest.fn().mockResolvedValue(session)
     };
     const cvService = {
@@ -134,23 +135,43 @@ describe('CvAgentService legacy fallbacks', () => {
       renderCv: jest.fn().mockReturnValue('\\documentclass{altacv}\\begin{document}CV\\end{document}'),
       renderLetter: jest.fn()
     };
+    const knowledge = {
+      assertOwner: jest.fn().mockResolvedValue(undefined),
+      ensure: jest.fn().mockResolvedValue({}),
+      summary: jest.fn(),
+      reimport: jest.fn(),
+      context: jest.fn().mockResolvedValue({
+        decisionProfile: { structured: {}, sourceDocuments: [] },
+        memoryFacts: [],
+        workflowRules: {},
+        references: [],
+        sourceDigest: ''
+      })
+    };
     service = new CvAgentService(
       applications as unknown as Model<CvApplicationDocument>,
       sessions as unknown as Model<CvAgentSessionDocument>,
       cvService as unknown as CvService,
       generator as unknown as CvAgentGeneratorService,
       renderer as unknown as CvAgentRendererService,
-      { compile: jest.fn() } as unknown as CvAgentLatexService
+      { compile: jest.fn() } as unknown as CvAgentLatexService,
+      knowledge as unknown as CvAgentKnowledgeService
     );
   });
 
   it('uses empty conversation arrays for legacy sessions in chat, analysis and answers', async () => {
     await service.chat(userId, { message: 'Hello' });
-    expect(generator.chat).toHaveBeenCalledWith(expect.objectContaining({ profile: {}, messages: [expect.objectContaining({ content: 'Hello' })] }));
+    expect(generator.chat).toHaveBeenCalledWith(expect.objectContaining({
+      profile: expect.objectContaining({ identity: expect.objectContaining({ fullName: 'Guillaume Boileau' }) }),
+      messages: [expect.objectContaining({ content: 'Hello' })]
+    }));
 
     removeLegacyMessages(session);
     await service.analyze(userId, { company: 'Company', role: 'Role', offerText: 'x'.repeat(60) });
-    expect(generator.analyze).toHaveBeenLastCalledWith(expect.objectContaining({ profile: {}, messages: [] }));
+    expect(generator.analyze).toHaveBeenLastCalledWith(expect.objectContaining({
+      profile: expect.objectContaining({ privateKnowledge: expect.any(Object) }),
+      messages: []
+    }));
 
     removeLegacyMessages(session);
     await service.answer(userId, applicationId, { answers: [{ question: 'Q', answer: 'A' }] });
@@ -166,7 +187,7 @@ describe('CvAgentService legacy fallbacks', () => {
     removeLegacyMessages(session);
     await service.proposePublicProfile(userId, { instruction: 'Update' });
     expect(generator.proposePublicProfile).toHaveBeenCalledWith(expect.objectContaining({
-      profile: {},
+      profile: expect.objectContaining({ privateKnowledge: expect.any(Object) }),
       messages: [],
       instruction: 'Update'
     }));
@@ -176,7 +197,7 @@ describe('CvAgentService legacy fallbacks', () => {
     removeLegacyMessages(session);
     const result = await service.generate(userId, applicationId, {});
     expect(generator.generate).toHaveBeenCalledWith(expect.objectContaining({
-      profile: {},
+      profile: expect.objectContaining({ privateKnowledge: expect.any(Object) }),
       messages: [],
       answers: [],
       cvLang: 'fr',
