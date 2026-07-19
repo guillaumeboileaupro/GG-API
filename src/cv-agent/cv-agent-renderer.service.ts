@@ -81,11 +81,13 @@ export class CvAgentRendererService {
     const identity = this.asRecord(profile.identity);
     const sources = this.sourceExperiences(profile);
     const sourceIndex = new Map(sources.map((source) => [source.sourceId, source]));
+    const orderedExperiences = this.byReverseChronology(draft.cv.experiences, sourceIndex);
+    const orderedProjects = this.byReverseChronology(draft.cv.projects, sourceIndex);
     const replacements: Record<string, string> = {
       NAME: this.escape(this.asString(identity.fullName) || 'BOILEAU Guillaume'),
       TAGLINE: this.escape(draft.cv.tagline),
       PERSONAL_INFO: this.personalInfo(identity),
-      EXPERIENCE: draft.cv.experiences.map((item) => {
+      EXPERIENCE: orderedExperiences.map((item) => {
         const source = sourceIndex.get(item.sourceId);
         if (!source) throw new ServiceUnavailableException('cv_agent_unknown_experience_source');
         return [
@@ -104,7 +106,7 @@ export class CvAgentRendererService {
       LANGUAGES: this.languages(profile),
       EDUCATION: this.education(profile),
       TRAINING: this.training(profile),
-      PROJECTS: draft.cv.projects.map((project) => {
+      PROJECTS: orderedProjects.map((project) => {
         const source = sourceIndex.get(project.sourceId);
         if (!source) throw new ServiceUnavailableException('cv_agent_unknown_project_source');
         return [
@@ -193,6 +195,26 @@ ${this.escape(fullName)}
       endDate: item.endDate === null ? null : this.asString(item.endDate) || null,
       location: this.asString(item.location)
     })).filter((item) => item.company || item.role);
+  }
+
+  private byReverseChronology<T extends { sourceId: string }>(items: T[], sourceIndex: Map<string, SourceExperience>): T[] {
+    return items.slice().sort((left, right) => {
+      const leftSource = sourceIndex.get(left.sourceId);
+      const rightSource = sourceIndex.get(right.sourceId);
+      return this.experienceRank(rightSource) - this.experienceRank(leftSource);
+    });
+  }
+
+  private experienceRank(source?: SourceExperience): number {
+    if (!source) return 0;
+    if (source.endDate === null) return 9999;
+    return this.dateRank(source.endDate || source.startDate);
+  }
+
+  private dateRank(value: string | null): number {
+    if (!value) return 9999;
+    const year = /\d{4}/.exec(value)?.[0];
+    return year ? Number(year) : 0;
   }
 
   private personalInfo(identity: JsonRecord): string {

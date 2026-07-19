@@ -93,6 +93,20 @@ describe('CvAgentRendererService', () => {
     expect(tex).toContain('Cordialement,');
   });
 
+  it('orders experiences and projects by reverse chronology from source dates', () => {
+    const tex = service.renderCv(profile, {
+      ...draft,
+      cv: {
+        ...draft.cv,
+        experiences: [draft.cv.experiences[0], draft.cv.experiences[1]],
+        projects: [draft.cv.projects[0], draft.cv.projects[1]]
+      }
+    });
+
+    expect(tex.indexOf('Einstein Telescope')).toBeLessThan(tex.indexOf('Mission LISA'));
+    expect(tex.indexOf('Noise model')).toBeLessThan(tex.indexOf('CATpyLISA'));
+  });
+
   it('renders an English letter and handles missing contact fields', () => {
     const tex = service.renderLetter({ identity: { fullName: '', links: {} } }, 'Company', 'Role', 'Body', 'en');
     expect(tex).toContain('Guillaume Boileau');
