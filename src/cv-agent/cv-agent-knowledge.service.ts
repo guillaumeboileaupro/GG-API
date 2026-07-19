@@ -12,6 +12,18 @@ export type CvAgentKnowledgePayload = {
   historicalReferences: Array<Record<string, unknown>>;
 };
 
+export type CvAgentLearnedFact = {
+  category: string;
+  factKey: string;
+  value: string;
+  status: 'confirmed' | 'uncertain' | 'rejected' | 'contradictory';
+  confidence: number;
+  sourceQuote: string;
+  sourceType: 'private_chat' | 'offer_interview' | 'manual_import';
+  tags: string[];
+  learnedAt: string;
+};
+
 @Injectable()
 export class CvAgentKnowledgeService {
   constructor(
@@ -37,6 +49,9 @@ export class CvAgentKnowledgeService {
 
   async upsert(userId: string, payload: CvAgentKnowledgePayload): Promise<void> {
     const ownerId = this.objectId(userId);
+    const existing = await this.knowledge.findOne({ userId: ownerId }).lean().exec();
+    const existingMemory = this.record(existing?.memory);
+    const learnedFacts = Array.isArray(existingMemory.learnedFacts) ? existingMemory.learnedFacts : [];
     await this.knowledge.updateOne(
       { userId: ownerId },
       {
@@ -44,13 +59,36 @@ export class CvAgentKnowledgeService {
           version: payload.version,
           profile: payload.profile,
           criteria: payload.criteria,
-          memory: payload.memory,
+          memory: { ...payload.memory, learnedFacts },
           workflow: payload.workflow,
           historicalReferences: payload.historicalReferences
         }
       },
       { upsert: true }
     ).exec();
+  }
+
+  async appendLearnedFacts(userId: string, incoming: CvAgentLearnedFact[]): Promise<void> {
+    if (!incoming.length) return;
+    const ownerId = this.objectId(userId);
+    const document = await this.knowledge.findOne({ userId: ownerId }).exec();
+    if (!document) throw new NotFoundException('cv_agent_private_knowledge_not_found');
+    const memory = this.record(document.memory);
+    const current = Array.isArray(memory.learnedFacts)
+      ? memory.learnedFacts.map((item) => this.record(item))
+      : [];
+    const index = new Map<string, Record<string, unknown>>();
+    for (const fact of current) index.set(this.factIdentity(fact), fact);
+    for (const fact of incoming) index.set(this.factIdentity(fact), fact as unknown as Record<string, unknown>);
+    document.memory = { ...memory, learnedFacts: [...index.values()].slice(-1000) };
+    document.markModified('memory');
+    await document.save();
+  }
+
+  private factIdentity(value: Record<string, unknown>): string {
+    return [value.category, value.factKey, value.value]
+      .map((item) => String(item || '').trim().toLowerCase())
+      .join('|');
   }
 
   private objectId(value: string): Types.ObjectId {
