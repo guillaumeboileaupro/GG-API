@@ -10,8 +10,11 @@ import { CvAgentLatexService } from './cv-agent-latex.service';
 import { CvAgentPrivateProfileBootstrap } from './cv-agent-private-profile.bootstrap';
 import { CvAgentProviderService } from './cv-agent-provider.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
+import { CvAgentRepositoryImportService } from './cv-agent-repository-import.service';
 import { CvAgentService } from './cv-agent.service';
+import { CvAgentSourceService } from './cv-agent-source.service';
 import { CvAgentKnowledge, CvAgentKnowledgeSchema } from './schemas/cv-agent-knowledge.schema';
+import { CvAgentSource, CvAgentSourceSchema } from './schemas/cv-agent-source.schema';
 import { CvApplication, CvApplicationSchema } from './schemas/cv-application.schema';
 import { CvAgentSession, CvAgentSessionSchema } from './schemas/cv-agent-session.schema';
 
@@ -22,7 +25,8 @@ import { CvAgentSession, CvAgentSessionSchema } from './schemas/cv-agent-session
     MongooseModule.forFeature([
       { name: CvApplication.name, schema: CvApplicationSchema },
       { name: CvAgentSession.name, schema: CvAgentSessionSchema },
-      { name: CvAgentKnowledge.name, schema: CvAgentKnowledgeSchema }
+      { name: CvAgentKnowledge.name, schema: CvAgentKnowledgeSchema },
+      { name: CvAgentSource.name, schema: CvAgentSourceSchema }
     ])
   ],
   controllers: [CvAgentController],
@@ -33,6 +37,8 @@ import { CvAgentSession, CvAgentSessionSchema } from './schemas/cv-agent-session
     CvAgentRendererService,
     CvAgentLatexService,
     CvAgentKnowledgeService,
+    CvAgentSourceService,
+    CvAgentRepositoryImportService,
     CvAgentPrivateProfileBootstrap,
     AdminOnlyGuard
   ]
