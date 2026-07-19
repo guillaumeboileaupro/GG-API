@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/com
 import { createHash } from 'crypto';
 import { UsersService } from '../users/users.service';
 import { CvAgentKnowledgeService, CvAgentLearnedFact } from './cv-agent-knowledge.service';
+import { corpusTokens, historicalCvFragments, historicalCvTagline, plainLatexText } from './cv-agent-corpus';
 import { CvAgentSourceKind } from './schemas/cv-agent-source.schema';
 import { CvAgentSourceService, ImportedCvAgentSource } from './cv-agent-source.service';
 
@@ -65,6 +66,7 @@ export class CvAgentArchiveImportService {
         continue;
       }
       const content = zip.strFromU8(data);
+      const kind = this.kind(path);
       sources.push({
         repository: archiveName,
         sourceType: 'local_zip',
@@ -72,9 +74,9 @@ export class CvAgentArchiveImportService {
         branch: 'local-archive',
         commitSha: checksum,
         path,
-        kind: this.kind(path),
+        kind,
         content,
-        metadata: { archiveName, sourceType: 'local_zip', size: data.length }
+        metadata: { archiveName, sourceType: 'local_zip', size: data.length, ...this.sourceMetadata(path, kind, content) }
       });
     }
 
@@ -103,10 +105,17 @@ export class CvAgentArchiveImportService {
     const profileRecord = this.record(profile);
     const yamlProfiles = sources
       .filter((source) => source.kind === 'profile' && /\.ya?ml$/i.test(source.path))
-      .map((source) => ({ path: source.path, content: source.content }));
+      .map((source) => ({ path: source.path, content: source.content, parsed: this.parseYaml(source.content) }));
     const historicalReferences = sources
       .filter((source) => source.kind === 'historical_cv')
-      .map((source) => ({ path: source.path, size: source.content.length, checksum: createHash('sha256').update(source.content).digest('hex') }));
+      .map((source) => ({
+        path: source.path,
+        size: source.content.length,
+        checksum: createHash('sha256').update(source.content).digest('hex'),
+        tagline: this.text(source.metadata?.tagline),
+        fragments: Array.isArray(source.metadata?.fragments) ? source.metadata.fragments : [],
+        tokens: Array.isArray(source.metadata?.tokens) ? source.metadata.tokens : []
+      }));
 
     await this.knowledgeService.upsert(userId, {
       version: `local-archive:${checksum.slice(0, 12)}`,
@@ -180,6 +189,7 @@ export class CvAgentArchiveImportService {
     const firstSegments = new Set(paths.map((path) => path.split('/')[0]).filter(Boolean));
     if (firstSegments.size !== 1) return '';
     const [root] = Array.from(firstSegments);
+    if (['applications', 'docs', 'job_agent', 'profile', 'scripts', 'templates', 'tests'].includes(root.toLowerCase())) return '';
     return paths.some((path) => path.startsWith(`${root}/`)) ? `${root}/` : '';
   }
 
@@ -193,7 +203,7 @@ export class CvAgentArchiveImportService {
     if (lower.endsWith('.env') || lower.includes('/.env')) return 'secret_file';
     if (/\.(pdf|png|jpe?g|gif|webp|sqlite3?|db|zip|tar|gz|pyc|so|dylib|dll|exe)$/i.test(lower)) return 'binary_or_deferred';
     if (['makefile', 'readme', 'license'].includes(lower)) return '';
-    if (!/\.(py|ya?ml|json|md|tex|cls|bib|toml|txt|ini|cfg|mjs|sh|gitignore)$/i.test(lower)) return 'unsupported_extension';
+    if (!/\.(py|ya?ml|json|md|tex|cls|bib|bst|sty|toml|txt|ini|cfg|mjs|sh|gitignore)$/i.test(lower)) return 'unsupported_extension';
     return '';
   }
 
@@ -201,7 +211,7 @@ export class CvAgentArchiveImportService {
     const lower = path.toLowerCase();
     if (lower.startsWith('profile/') || (/guillaume/.test(lower) && /(profile|decision|connaissance)/.test(lower) && lower.endsWith('.json'))) return 'profile';
     if (/^applications\/.+\/cv[^/]*\.tex$/i.test(path)) return 'historical_cv';
-    if (lower.startsWith('templates/') || lower.startsWith('applications/_shared/') || lower.endsWith('.cls') || lower.endsWith('.bib')) return 'template';
+    if (lower.startsWith('templates/') || lower.startsWith('applications/_shared/') || /\.(cls|bib|bst|sty)$/i.test(lower)) return 'template';
     if (lower.startsWith('tests/')) return 'test';
     if (lower.startsWith('job_agent/') || lower.startsWith('scripts/')) return 'behavior';
     if (lower.startsWith('docs/') || lower.endsWith('.md') || lower === 'readme') return 'documentation';
@@ -227,6 +237,30 @@ export class CvAgentArchiveImportService {
     } catch {
       return null;
     }
+  }
+
+  private parseYaml(content: string): JsonRecord | JsonRecord[] | null {
+    try {
+      const yaml = require('js-yaml') as { load: (input: string) => unknown };
+      const parsed = yaml.load(content);
+      if (Array.isArray(parsed)) return parsed.map((item) => this.record(item)).filter((item) => Object.keys(item).length > 0);
+      return this.record(parsed);
+    } catch {
+      return null;
+    }
+  }
+
+  private sourceMetadata(path: string, kind: CvAgentSourceKind, content: string): Record<string, unknown> {
+    if (kind !== 'historical_cv') return {};
+    const plain = plainLatexText(content);
+    const fragments = historicalCvFragments(content);
+    return {
+      tagline: historicalCvTagline(content),
+      textSize: plain.length,
+      tokenCount: corpusTokens(`${path}\n${plain}`).size,
+      tokens: Array.from(corpusTokens(`${path}\n${plain}`)).slice(0, 120),
+      fragments
+    };
   }
 
   private learnedFact(value: JsonRecord): CvAgentLearnedFact | null {

@@ -51,19 +51,25 @@ describe('CvAgentArchiveImportService', () => {
       })),
       'Resume_guillaume_boileau_phd(2)/applications/demo/CV_demo.tex': Buffer.from('\\documentclass{altacv}'),
       'Resume_guillaume_boileau_phd(2)/templates/cv/altacv.cls': Buffer.from('\\NeedsTeXFormat{LaTeX2e}'),
+      'Resume_guillaume_boileau_phd(2)/templates/cv/sample.bst': Buffer.from('ENTRY { author } {} {}'),
       'Resume_guillaume_boileau_phd(2)/.git/config': Buffer.from('private'),
       'Resume_guillaume_boileau_phd(2)/.venv/lib/site.py': Buffer.from('cache'),
       'Resume_guillaume_boileau_phd(2)/main.pdf': Buffer.from('%PDF')
     }).importZip(userId, file());
 
-    expect(result.imported).toBe(4);
+    expect(result.imported).toBe(5);
     expect(result.facts).toBe(1);
     expect(result.skippedReasons).toEqual({ git_metadata: 1, cache_or_dependency: 1, binary_or_deferred: 1 });
     expect(sourceService.replaceSnapshot).toHaveBeenCalledWith(userId, [
       expect.objectContaining({ kind: 'profile', path: 'guillaume_profile_connaissance_complete_v4.json', branch: 'local-archive' }),
       expect.objectContaining({ kind: 'profile', path: 'private_profile_seed_guillaume.json' }),
-      expect.objectContaining({ kind: 'historical_cv', path: 'applications/demo/CV_demo.tex' }),
-      expect.objectContaining({ kind: 'template', path: 'templates/cv/altacv.cls' })
+      expect.objectContaining({
+        kind: 'historical_cv',
+        path: 'applications/demo/CV_demo.tex',
+        metadata: expect.objectContaining({ textSize: expect.any(Number), tokenCount: expect.any(Number) })
+      }),
+      expect.objectContaining({ kind: 'template', path: 'templates/cv/altacv.cls' }),
+      expect.objectContaining({ kind: 'template', path: 'templates/cv/sample.bst' })
     ]);
     expect(knowledgeService.upsert).toHaveBeenCalledWith(userId, expect.objectContaining({
       version: expect.stringMatching(/^local-archive:/),
@@ -83,6 +89,21 @@ describe('CvAgentArchiveImportService', () => {
     expect(result.imported).toBe(1);
     expect(sourceService.replaceSnapshot).not.toHaveBeenCalled();
     expect(knowledgeService.upsert).not.toHaveBeenCalled();
+  });
+
+  it('maps yaml profile files into structured knowledge memory', async () => {
+    await service({ 'profile/guillaume_profile.yaml': Buffer.from('name: Guillaume\nskills:\n  - NestJS') }).importZip(userId, file());
+
+    expect(knowledgeService.upsert).toHaveBeenCalledWith(userId, expect.objectContaining({
+      memory: expect.objectContaining({
+        yamlProfiles: [
+          expect.objectContaining({
+            path: 'profile/guillaume_profile.yaml',
+            parsed: expect.objectContaining({ name: 'Guillaume', skills: ['NestJS'] })
+          })
+        ]
+      })
+    }));
   });
 
   it('rejects unsafe paths and non-owner imports', async () => {
