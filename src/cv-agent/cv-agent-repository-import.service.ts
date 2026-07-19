@@ -1,8 +1,9 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { UsersService } from '../users/users.service';
 import { CvAgentSourceKind } from './schemas/cv-agent-source.schema';
 import { CvAgentSourceService, ImportedCvAgentSource } from './cv-agent-source.service';
 
- type GitHubTreeItem = {
+type GitHubTreeItem = {
   path?: string;
   type?: string;
   size?: number;
@@ -20,9 +21,13 @@ type GitHubCommitResponse = { sha?: string };
 export class CvAgentRepositoryImportService {
   private readonly logger = new Logger(CvAgentRepositoryImportService.name);
 
-  constructor(private readonly sourceService: CvAgentSourceService) {}
+  constructor(
+    private readonly sourceService: CvAgentSourceService,
+    private readonly usersService: UsersService
+  ) {}
 
   async syncForUser(userId: string) {
+    await this.assertPrivateOwner(userId);
     const repository = String(process.env.CV_AGENT_SOURCE_REPOSITORY || 'guillaumeboileaupro/CV').trim();
     const branch = String(process.env.CV_AGENT_SOURCE_BRANCH || 'main').trim();
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
@@ -70,8 +75,17 @@ export class CvAgentRepositoryImportService {
     }
 
     await this.sourceService.replaceSnapshot(userId, sources);
-    this.logger.log(`Imported ${sources.length} CV repository sources for one configured owner.`);
+    this.logger.log(`Imported ${sources.length} CV repository sources for the configured owner.`);
     return this.sourceService.status(userId);
+  }
+
+  private async assertPrivateOwner(userId: string): Promise<void> {
+    const ownerEmail = String(process.env.CV_AGENT_PRIVATE_OWNER_EMAIL || '').trim().toLowerCase();
+    if (!ownerEmail) throw new ForbiddenException('cv_agent_private_owner_not_configured');
+    const user = await this.usersService.findById(userId);
+    if (user.email.toLowerCase() !== ownerEmail) {
+      throw new ForbiddenException('cv_agent_private_knowledge_forbidden');
+    }
   }
 
   private async githubJson<T>(url: string): Promise<T> {
