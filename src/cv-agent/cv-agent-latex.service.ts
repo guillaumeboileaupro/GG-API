@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, InternalServerErrorException } from '@
 import { execFile } from 'child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
@@ -11,16 +11,20 @@ const MAX_PDF_BYTES = 15 * 1024 * 1024;
 const FORBIDDEN_TEX = /\\(?:write18|input|include|includeonly|openin|openout|read|write|catcode|csname|directlua|special|immediate|bibliography|addbibresource)\b/i;
 
 export type CvAgentDocumentKind = 'cv' | 'letter';
+export type CvAgentLatexSupportFile = { path: string; content: string };
 
 @Injectable()
 export class CvAgentLatexService {
-  async compile(tex: string, kind: CvAgentDocumentKind): Promise<Buffer> {
-    this.validate(tex, kind);
+  async compile(tex: string, kind: CvAgentDocumentKind, supportFiles: CvAgentLatexSupportFile[] = []): Promise<Buffer> {
+    this.validate(tex, kind, supportFiles);
     const directory = await mkdtemp(join(tmpdir(), 'gg-cv-agent-'));
     const texPath = join(directory, 'document.tex');
     const pdfPath = join(directory, 'document.pdf');
 
     try {
+      for (const file of this.safeSupportFiles(supportFiles)) {
+        await writeFile(join(directory, file.name), file.content, 'utf8');
+      }
       await writeFile(texPath, tex, 'utf8');
       await execFileAsync(
         'latexmk',
@@ -64,7 +68,7 @@ export class CvAgentLatexService {
     }
   }
 
-  private validate(tex: string, kind: CvAgentDocumentKind): void {
+  private validate(tex: string, kind: CvAgentDocumentKind, supportFiles: CvAgentLatexSupportFile[]): void {
     const value = tex.trim();
     if (!value || Buffer.byteLength(value, 'utf8') > MAX_TEX_BYTES) {
       throw new BadRequestException('cv_agent_latex_invalid');
@@ -81,5 +85,24 @@ export class CvAgentLatexService {
     if (FORBIDDEN_TEX.test(value)) {
       throw new BadRequestException('cv_agent_latex_forbidden_command');
     }
+    this.safeSupportFiles(supportFiles);
+  }
+
+  private safeSupportFiles(files: CvAgentLatexSupportFile[]): Array<{ name: string; content: string }> {
+    const selected = new Map<string, string>();
+    let totalBytes = 0;
+    for (const file of files.slice(0, 25)) {
+      const name = basename(String(file.path || '').replace(/\\/g, '/'));
+      if (!/^[A-Za-z0-9_. -]+\.(cls|tex|bib|bst)$/i.test(name)) {
+        throw new BadRequestException('cv_agent_latex_support_file_invalid');
+      }
+      const content = String(file.content || '');
+      totalBytes += Buffer.byteLength(content, 'utf8');
+      if (!content || totalBytes > 2_000_000) {
+        throw new BadRequestException('cv_agent_latex_support_file_invalid');
+      }
+      if (!selected.has(name)) selected.set(name, content);
+    }
+    return [...selected.entries()].map(([name, content]) => ({ name, content }));
   }
 }

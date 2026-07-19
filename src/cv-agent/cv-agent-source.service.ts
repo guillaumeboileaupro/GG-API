@@ -105,6 +105,15 @@ export class CvAgentSourceService {
     return references;
   }
 
+  async latexSupportFiles(userId: string): Promise<Array<{ path: string; content: string }>> {
+    const documents = await this.sources.find({
+      userId: this.objectId(userId),
+      kind: 'template',
+      path: /\.(cls|tex|bib|bst)$/i
+    }).sort({ path: 1 }).lean().exec();
+    return documents.map((document) => ({ path: document.path, content: String(document.content || '') })).filter((item) => item.content);
+  }
+
   private objectId(value: string): Types.ObjectId {
     if (!Types.ObjectId.isValid(value)) throw new NotFoundException('user_not_found');
     return new Types.ObjectId(value);

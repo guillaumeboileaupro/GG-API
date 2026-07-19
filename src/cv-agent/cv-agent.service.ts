@@ -169,7 +169,7 @@ export class CvAgentService {
     const document = await this.findOwned(userId, id);
     const tex = kind === 'cv' ? document.cvTex : document.letterTex;
     if (!tex) throw new BadRequestException('cv_agent_document_not_generated');
-    return { buffer: await this.latex.compile(tex, kind), filename: `${this.slug(document.company)}-${this.slug(document.role)}-${kind === 'cv' ? 'CV' : 'lettre'}.pdf` };
+    return { buffer: await this.compilePdf(userId, tex, kind), filename: `${this.slug(document.company)}-${this.slug(document.role)}-${kind === 'cv' ? 'CV' : 'lettre'}.pdf` };
   }
 
   async downloadTex(userId: string, id: string, kind: CvAgentDocumentKind) {
@@ -250,8 +250,8 @@ export class CvAgentService {
     document.coverLetter = result.draft.coverLetterBody;
     const cvTex = this.renderer.renderCv(context.profile, result.draft);
     const letterTex = includeLetter ? this.renderer.renderLetter(context.profile, document.company, document.role, result.draft.coverLetterBody, letterLang) : '';
-    await this.latex.compile(cvTex, 'cv');
-    if (letterTex) await this.latex.compile(letterTex, 'letter');
+    await this.compilePdf(userId, cvTex, 'cv');
+    if (letterTex) await this.compilePdf(userId, letterTex, 'letter');
     document.cvTex = cvTex;
     document.letterTex = letterTex;
     document.cvDownloadReady = true;
@@ -266,6 +266,11 @@ export class CvAgentService {
   private async publicProfile(userId: string): Promise<JsonRecord> {
     const helperProfile = this.asRecord(await this.cvService.getHelperProfile(userId));
     return this.asRecord(helperProfile.profile);
+  }
+
+  private async compilePdf(userId: string, tex: string, kind: CvAgentDocumentKind) {
+    const supportFiles = this.sourceService ? await this.sourceService.latexSupportFiles(userId) : [];
+    return this.latex.compile(tex, kind, supportFiles);
   }
 
   private async profileContext(userId: string, offerText = ''): Promise<AgentProfileContext> {

@@ -252,8 +252,8 @@ describe('CvAgentService', () => {
     }));
     expect(renderer.renderCv).toHaveBeenCalled();
     expect(renderer.renderLetter).toHaveBeenCalledWith(expect.any(Object), 'Example', 'Engineer', 'Lettre ciblée', 'fr');
-    expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}CV\\end{document}', 'cv');
-    expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}Lettre\\end{document}', 'letter');
+    expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}CV\\end{document}', 'cv', []);
+    expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}Lettre\\end{document}', 'letter', []);
     expect(application.status).toBe('generated');
     expect(result).toEqual(expect.objectContaining({
       engine: 'typescript',
@@ -289,8 +289,27 @@ describe('CvAgentService', () => {
       buffer: Buffer.from('pdf'),
       filename: 'example-engineer-lettre.pdf'
     });
-    expect(latex.compile).toHaveBeenNthCalledWith(1, application.cvTex, 'cv');
-    expect(latex.compile).toHaveBeenNthCalledWith(2, application.letterTex, 'letter');
+    expect(latex.compile).toHaveBeenNthCalledWith(1, application.cvTex, 'cv', []);
+    expect(latex.compile).toHaveBeenNthCalledWith(2, application.letterTex, 'letter', []);
+  });
+
+  it('passes imported LaTeX template support files to the compiler', async () => {
+    const supportFiles = [{ path: 'altacv.cls', content: 'class content' }];
+    service = new CvAgentService(
+      applications as unknown as Model<CvApplicationDocument>,
+      sessions as unknown as Model<CvAgentSessionDocument>,
+      cvService as unknown as CvService,
+      generator as unknown as CvAgentGeneratorService,
+      renderer as unknown as CvAgentRendererService,
+      latex as unknown as CvAgentLatexService,
+      undefined,
+      { latexSupportFiles: jest.fn().mockResolvedValue(supportFiles) } as never
+    );
+    application.cvTex = '\\documentclass{altacv}\\begin{document}CV\\end{document}';
+
+    await service.download(userId, applicationId, 'cv');
+
+    expect(latex.compile).toHaveBeenCalledWith(application.cvTex, 'cv', supportFiles);
   });
 
   it('rejects a download before generation', async () => {

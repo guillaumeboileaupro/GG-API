@@ -38,7 +38,8 @@ describe('CvAgentLatexService', () => {
 
   it('compiles AltaCV with shell escape disabled and removes temporary files', async () => {
     const service = new CvAgentLatexService();
-    await expect(service.compile(cvTex, 'cv')).resolves.toEqual(Buffer.from('%PDF'));
+    await expect(service.compile(cvTex, 'cv', [{ path: 'templates/cv/altacv.cls', content: 'class' }])).resolves.toEqual(Buffer.from('%PDF'));
+    expect(mockedWriteFile).toHaveBeenCalledWith('/tmp/gg-cv-agent-test/altacv.cls', 'class', 'utf8');
     expect(mockedWriteFile).toHaveBeenCalledWith('/tmp/gg-cv-agent-test/document.tex', cvTex, 'utf8');
     expect(mockedExecFile).toHaveBeenCalledWith(
       'latexmk',
@@ -73,6 +74,13 @@ describe('CvAgentLatexService', () => {
   it('rejects an oversized source', async () => {
     const oversized = `${cvTex}${'x'.repeat(300001)}`;
     await expect(new CvAgentLatexService().compile(oversized, 'cv')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('rejects unsafe LaTeX support files', async () => {
+    await expect(new CvAgentLatexService().compile(cvTex, 'cv', [{ path: '../evil.sty', content: 'bad' }])).rejects.toMatchObject({
+      message: 'cv_agent_latex_support_file_invalid'
+    });
+    expect(mockedMkdtemp).not.toHaveBeenCalled();
   });
 
   it.each([0, 15 * 1024 * 1024 + 1])('rejects an invalid PDF size of %s bytes', async (size) => {
