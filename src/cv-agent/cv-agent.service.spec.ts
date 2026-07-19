@@ -1,10 +1,13 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Model } from 'mongoose';
 import { CvService } from '../cv/cv.service';
 import { CvAgentDraft, CvAgentGeneratorService } from './cv-agent-generator.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
+import { CvAgentEditorialGuardService } from './cv-agent-editorial-guard.service';
+import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
 import { CvAgentService } from './cv-agent.service';
+import { CvAgentSourceService } from './cv-agent-source.service';
 import { CvApplicationDocument } from './schemas/cv-application.schema';
 import { CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
 
@@ -265,6 +268,40 @@ describe('CvAgentService', () => {
       letterDownloadReady: true,
       coverLetter: 'Lettre ciblée'
     }));
+  });
+
+  it('rejects generation when the historical CV corpus cannot provide enough references', async () => {
+    service = new CvAgentService(
+      applications as unknown as Model<CvApplicationDocument>,
+      sessions as unknown as Model<CvAgentSessionDocument>,
+      cvService as unknown as CvService,
+      generator as unknown as CvAgentGeneratorService,
+      renderer as unknown as CvAgentRendererService,
+      latex as unknown as CvAgentLatexService,
+      {
+        get: jest.fn().mockResolvedValue({ version: 'test', profile: {}, criteria: {}, memory: {}, workflow: {}, historicalReferences: [] }),
+        summary: jest.fn().mockResolvedValue({ version: 'test', facts: 0, competencies: 0, historicalReferences: 0 })
+      } as unknown as CvAgentKnowledgeService,
+      {
+        status: jest.fn().mockResolvedValue({ total: 2, counts: { historical_cv: 2 } }),
+        promptSources: jest.fn().mockResolvedValue([]),
+        selectHistoricalReferences: jest.fn().mockResolvedValue([]),
+        latexSupportFiles: jest.fn().mockResolvedValue([])
+      } as unknown as CvAgentSourceService,
+      new CvAgentEditorialGuardService()
+    );
+
+    let error: unknown;
+    try {
+      await service.generate(userId, applicationId, {});
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect(error).toMatchObject({ message: 'cv_agent_historical_references_missing' });
+    expect(renderer.renderCv).not.toHaveBeenCalled();
+    expect(latex.compile).not.toHaveBeenCalled();
+    expect(application.save).not.toHaveBeenCalled();
   });
 
   it('revises from the previous structured draft and can omit the letter', async () => {
