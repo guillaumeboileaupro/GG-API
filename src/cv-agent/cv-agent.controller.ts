@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Delete, Get, Optional, Param, Patch, Post, StreamableFile, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Optional, Param, Patch, Post, StreamableFile, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminOnlyGuard } from '../common/admin.guard';
@@ -22,9 +23,20 @@ export class CvAgentController {
   @Post('sources/sync') syncSources(@CurrentUser() user: { userId: string }) { return this.cvAgentService.syncSources(user.userId); }
 
   @Post('memory/import')
-  importMemory(@CurrentUser() user: { userId: string }, @Body() body: unknown) {
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 50 * 1024 * 1024, files: 1 } }))
+  importMemory(
+    @CurrentUser() user: { userId: string },
+    @UploadedFile() file?: Express.Multer.File
+  ) {
     if (!this.legacyMemory) throw new BadRequestException('cv_agent_legacy_memory_import_unavailable');
-    return this.legacyMemory.import(user.userId, body);
+    if (!file?.buffer?.length) throw new BadRequestException('cv_agent_legacy_memory_file_missing');
+    let payload: unknown;
+    try {
+      payload = JSON.parse(file.buffer.toString('utf-8')) as unknown;
+    } catch {
+      throw new BadRequestException('cv_agent_legacy_memory_json_invalid');
+    }
+    return this.legacyMemory.import(user.userId, payload);
   }
 
   @Get('session') getSession(@CurrentUser() user: { userId: string }) { return this.cvAgentService.getSession(user.userId); }
