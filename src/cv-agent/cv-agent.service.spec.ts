@@ -67,6 +67,8 @@ function applicationDocument(overrides: Partial<CvApplicationDocument> = {}): Cv
     templateName: 'AltaCV',
     cvDownloadReady: false,
     letterDownloadReady: false,
+    cvCompileStatus: { status: 'pending' },
+    letterCompileStatus: { status: 'pending' },
     agentSnapshot: { answers: [], draft: null },
     notes: '',
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -255,6 +257,8 @@ describe('CvAgentService', () => {
     expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}CV\\end{document}', 'cv', []);
     expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}Lettre\\end{document}', 'letter', []);
     expect(application.status).toBe('generated');
+    expect(application.cvCompileStatus).toEqual(expect.objectContaining({ status: 'compiled', bytes: 3, engine: 'latexmk' }));
+    expect(application.letterCompileStatus).toEqual(expect.objectContaining({ status: 'compiled', bytes: 3, engine: 'latexmk' }));
     expect(result).toEqual(expect.objectContaining({
       engine: 'typescript',
       cvDownloadReady: true,
@@ -340,6 +344,8 @@ describe('CvAgentService', () => {
     application.letterTex = '\\documentclass{altacv}\\begin{document}Lettre\\end{document}';
     application.cvDownloadReady = true;
     application.letterDownloadReady = true;
+    application.cvCompileStatus = { status: 'compiled', compiledAt: '2026-01-01T00:00:00.000Z', bytes: 10, engine: 'latexmk' };
+    application.letterCompileStatus = { status: 'compiled', compiledAt: '2026-01-01T00:00:00.000Z', bytes: 10, engine: 'latexmk' };
     await service.update(userId, applicationId, { status: 'reviewed', notes: '  Relu  ' });
     expect(application.status).toBe('reviewed');
     expect(application.notes).toBe('Relu');

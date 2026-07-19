@@ -3,6 +3,13 @@ import { Document, Types } from 'mongoose';
 
 export type CvApplicationDocument = CvApplication & Document;
 export type CvApplicationStatus = 'draft' | 'generated' | 'reviewed' | 'sent' | 'archived';
+export type CvApplicationCompileStatus = {
+  status: 'pending' | 'compiled' | 'skipped' | 'failed';
+  compiledAt?: string;
+  bytes?: number;
+  engine?: string;
+  error?: string;
+};
 
 export type CvAgentCompetencyDecision = {
   requirement: string;
@@ -129,6 +136,12 @@ export class CvApplication {
 
   @Prop({ default: false })
   letterDownloadReady!: boolean;
+
+  @Prop({ type: Object, default: { status: 'pending' } })
+  cvCompileStatus!: CvApplicationCompileStatus;
+
+  @Prop({ type: Object, default: { status: 'pending' } })
+  letterCompileStatus!: CvApplicationCompileStatus;
 
   @Prop({ type: Object, default: {} })
   agentSnapshot!: Record<string, unknown>;

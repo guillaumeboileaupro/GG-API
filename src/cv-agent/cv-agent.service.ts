@@ -150,6 +150,8 @@ export class CvAgentService {
     document.letterTex = '';
     document.cvDownloadReady = false;
     document.letterDownloadReady = false;
+    document.cvCompileStatus = { status: 'pending' };
+    document.letterCompileStatus = { status: 'pending' };
     document.status = 'draft';
     document.agentSnapshot = { ...snapshot, answers, draft: null, historicalReferences: this.referenceSummaries(context.references), sourceStatus: context.sourceStatus };
     this.markGeneratedFields(document);
@@ -255,10 +257,12 @@ export class CvAgentService {
     document.coverLetter = result.draft.coverLetterBody;
     const cvTex = this.renderer.renderCv(context.profile, result.draft);
     const letterTex = includeLetter ? this.renderer.renderLetter(context.profile, document.company, document.role, result.draft.coverLetterBody, letterLang) : '';
-    await this.compilePdf(userId, cvTex, 'cv');
-    if (letterTex) await this.compilePdf(userId, letterTex, 'letter');
+    const cvPdf = await this.compilePdf(userId, cvTex, 'cv');
+    const letterPdf = letterTex ? await this.compilePdf(userId, letterTex, 'letter') : null;
     document.cvTex = cvTex;
     document.letterTex = letterTex;
+    document.cvCompileStatus = this.compileStatus(cvPdf);
+    document.letterCompileStatus = letterPdf ? this.compileStatus(letterPdf) : { status: 'skipped' };
     document.cvDownloadReady = true;
     document.letterDownloadReady = Boolean(document.letterTex);
     document.status = 'generated';
@@ -310,7 +314,16 @@ export class CvAgentService {
   private referenceSummaries(references: CvAgentHistoricalReference[]) { return references.map(({ path, tagline, score, textSize }) => ({ path, tagline, score, textSize })); }
 
   private compilationReady(document: CvApplicationDocument): boolean {
-    return Boolean(document.cvTex && document.cvDownloadReady && (!document.includeLetter || (document.letterTex && document.letterDownloadReady)));
+    return Boolean(
+      document.cvTex &&
+      document.cvDownloadReady &&
+      document.cvCompileStatus?.status === 'compiled' &&
+      (!document.includeLetter || (document.letterTex && document.letterDownloadReady && document.letterCompileStatus?.status === 'compiled'))
+    );
+  }
+
+  private compileStatus(pdf: Buffer) {
+    return { status: 'compiled' as const, compiledAt: new Date().toISOString(), bytes: pdf.length, engine: 'latexmk' };
   }
 
   private async sessionDocument(userId: string): Promise<CvAgentSessionDocument> {
@@ -344,7 +357,7 @@ export class CvAgentService {
 
   private asDraft(value: unknown): CvAgentDraft | undefined { return value && typeof value === 'object' && !Array.isArray(value) ? value as CvAgentDraft : undefined; }
   private asRecord(value: unknown): JsonRecord { return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : {}; }
-  private markGeneratedFields(document: CvApplicationDocument): void { for (const field of ['analysis', 'targetedCv', 'questions', 'agentSnapshot']) document.markModified(field); }
+  private markGeneratedFields(document: CvApplicationDocument): void { for (const field of ['analysis', 'targetedCv', 'questions', 'agentSnapshot', 'cvCompileStatus', 'letterCompileStatus']) document.markModified(field); }
 
   private serializeSession(session: CvAgentSessionDocument) {
     return { messages: (session.messages || []).map((message) => ({ role: message.role, content: message.content, createdAt: message.createdAt })), pendingPublicProfileSummary: session.pendingPublicProfileSummary || '', pendingPublicProfile: session.pendingPublicProfile || null };
@@ -376,6 +389,8 @@ export class CvAgentService {
       letterDownloadReady: Boolean(document.letterTex),
       cvTexReady: Boolean(document.cvTex),
       letterTexReady: Boolean(document.letterTex),
+      cvCompileStatus: this.asRecord(document.cvCompileStatus),
+      letterCompileStatus: this.asRecord(document.letterCompileStatus),
       historicalReferences: Array.isArray(snapshot.historicalReferences) ? snapshot.historicalReferences : [],
       sourceStatus: this.asRecord(snapshot.sourceStatus),
       notes: document.notes || '',
