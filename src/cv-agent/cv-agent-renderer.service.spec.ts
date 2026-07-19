@@ -1,0 +1,132 @@
+import { ServiceUnavailableException } from '@nestjs/common';
+import { CvAgentDraft } from './cv-agent-generator.service';
+import { CvAgentRendererService } from './cv-agent-renderer.service';
+
+const profile = {
+  identity: {
+    fullName: 'Guillaume & Boileau',
+    location: 'Nice_06',
+    email: 'guillaume@example.com',
+    phone: '+33 6 00 00 00 00',
+    links: {
+      linkedin: 'https://www.linkedin.com/in/guillaume-boileau/',
+      github: 'https://github.com/guillaumeboileaupro'
+    }
+  },
+  experience: [
+    { company: 'CNES', role: 'Ingénieur R&D', startDate: '2023', endDate: '2025', location: 'Nice' },
+    { company: 'Universiteit Antwerpen', role: 'Researcher', startDate: '2021', endDate: null, location: 'Antwerp' }
+  ],
+  education: [
+    { school: 'Université Côte d’Azur', degree: 'Doctorat', field: 'Physique', startDate: '2018', endDate: '2021', location: 'Nice' }
+  ],
+  skills: { languages: ['English', 'Spanish'] },
+  interests: ['Machine learning', 'Logiciel scientifique']
+};
+
+const draft: CvAgentDraft = {
+  cv: {
+    tagline: 'Signal & Software Engineer',
+    profileSummary: 'Résumé ciblé',
+    profilePositioning: 'Positionnement scientifique',
+    profileBullets: ['A', 'B', 'C', 'D'],
+    targetRoleFit: ['E', 'F', 'G', 'H'],
+    experiences: [
+      { sourceId: 'experience-1', context: 'Mission LISA', objective: 'Fiabiliser', bullets: ['A', 'B', 'C', 'D'] },
+      { sourceId: 'experience-2', context: 'Einstein Telescope', objective: 'Réduire le bruit', bullets: ['E', 'F', 'G', 'H'] }
+    ],
+    projects: [
+      { sourceId: 'experience-1', title: 'CATpyLISA', description: 'Pipeline', role: 'Développement', skills: 'Python & tests' },
+      { sourceId: 'experience-2', title: 'Noise model', description: 'Analyse', role: 'Recherche', skills: 'Signal' }
+    ],
+    skillGroups: [1, 2, 3, 4, 5].map((index) => ({ title: `Groupe ${index}`, skills: ['A', 'B', 'C', 'D', 'E'] }))
+  },
+  coverLetterBody: 'Premier paragraphe.\n\nDeuxième paragraphe.'
+};
+
+describe('CvAgentRendererService', () => {
+  const service = new CvAgentRendererService();
+
+  it('renders the canonical self-contained AltaCV structure', () => {
+    const tex = service.renderCv(profile, draft);
+    expect(tex).toContain('\\documentclass[8pt,a4paper,ragged2e,withhyper]{altacv}');
+    expect(tex).toContain('\\definecolor{PastelRed}{HTML}{00B0DA}');
+    expect(tex).toContain('\\columnratio{0.64}');
+    expect(tex).toContain('\\name{Guillaume \\& Boileau}');
+    expect(tex).toContain('\\tagline{Signal \\& Software Engineer}');
+    expect(tex).toContain('\\email{guillaume@example.com}');
+    expect(tex).toContain('\\linkedin{guillaume-boileau}');
+    expect(tex).toContain('\\github{guillaumeboileaupro}');
+    expect(tex).toContain('\\cvevent{\\textbf{Ingénieur R\\&D}}{CNES}{2023 à 2025}{Nice}');
+    expect(tex).toContain('2021 à aujourd’hui');
+    expect(tex).toContain('\\cvskill{English}{5}');
+    expect(tex).toContain('\\cvevent{Doctorat — Physique}{Université Côte d’Azur}{2018 à 2021}{Nice}');
+    expect(tex).toContain('\\cvtag{E}');
+    expect(tex).not.toContain('\\input{');
+    expect(tex).not.toContain('\\photoL');
+    expect(tex).not.toMatch(/%%[A-Z_]+%%/);
+  });
+
+  it('renders a deterministic letter without accepting model LaTeX', () => {
+    const tex = service.renderLetter(profile, 'Example & Co', 'Engineer_1', draft.coverLetterBody, 'fr');
+    expect(tex).toContain('\\documentclass[11pt,a4paper]{article}');
+    expect(tex).toContain('Example \\& Co');
+    expect(tex).toContain('Candidature — Engineer\\_1');
+    expect(tex).toContain('Madame, Monsieur,');
+    expect(tex).toContain('Premier paragraphe.');
+    expect(tex).toContain('Cordialement,');
+  });
+
+  it('renders an English letter and handles missing contact fields', () => {
+    const tex = service.renderLetter({ identity: { fullName: '', links: {} } }, 'Company', 'Role', 'Body', 'en');
+    expect(tex).toContain('Guillaume Boileau');
+    expect(tex).toContain('Application — Role');
+    expect(tex).toContain('Dear Hiring Team,');
+    expect(tex).toContain('Sincerely,');
+    expect(tex).not.toContain('mailto:');
+  });
+
+  it('uses safe placeholders when profile sections are empty', () => {
+    const minimal = { identity: { fullName: 'Guillaume', links: {} }, experience: profile.experience, skills: {}, education: [] };
+    const tex = service.renderCv(minimal, draft);
+    expect(tex).toContain('\\small{Non renseigné}');
+    expect(tex).toContain('Formation professionnelle continue');
+  });
+
+  it('rejects unknown experience and project source identifiers', () => {
+    expect(() => service.renderCv(profile, {
+      ...draft,
+      cv: { ...draft.cv, experiences: [{ ...draft.cv.experiences[0], sourceId: 'unknown' }] }
+    })).toThrow(ServiceUnavailableException);
+
+    expect(() => service.renderCv(profile, {
+      ...draft,
+      cv: { ...draft.cv, projects: [{ ...draft.cv.projects[0], sourceId: 'unknown' }, draft.cv.projects[1]] }
+    })).toThrow(ServiceUnavailableException);
+  });
+
+  it('normalizes missing dates and filters malformed profile entries', () => {
+    const custom = {
+      ...profile,
+      experience: [null, { company: 'Company', role: 'Role', startDate: '', endDate: '', location: '' }],
+      education: [null, { school: 'School', degree: 'Degree', field: '', startDate: '', endDate: null, location: '' }],
+      skills: { languages: ['English', 3, ''] },
+      interests: []
+    };
+    const customDraft = {
+      ...draft,
+      cv: {
+        ...draft.cv,
+        experiences: [{ ...draft.cv.experiences[0], sourceId: 'experience-1' }],
+        projects: [
+          { ...draft.cv.projects[0], sourceId: 'experience-1' },
+          { ...draft.cv.projects[1], sourceId: 'experience-1' }
+        ]
+      }
+    };
+    const tex = service.renderCv(custom, customDraft);
+    expect(tex).toContain('\\cvevent{\\textbf{Role}}{Company}{}{}');
+    expect(tex).toContain('\\cvevent{Degree}{School}{}{}');
+    expect(tex).toContain('\\cvskill{English}{5}');
+  });
+});
