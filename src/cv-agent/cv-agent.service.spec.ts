@@ -336,11 +336,28 @@ describe('CvAgentService', () => {
   });
 
   it('updates tracking metadata and removes records', async () => {
+    application.cvTex = '\\documentclass{altacv}\\begin{document}CV\\end{document}';
+    application.letterTex = '\\documentclass{altacv}\\begin{document}Lettre\\end{document}';
+    application.cvDownloadReady = true;
+    application.letterDownloadReady = true;
     await service.update(userId, applicationId, { status: 'reviewed', notes: '  Relu  ' });
     expect(application.status).toBe('reviewed');
     expect(application.notes).toBe('Relu');
     await expect(service.remove(userId, applicationId)).resolves.toEqual({ ok: true });
     expect(application.deleteOne).toHaveBeenCalled();
+  });
+
+  it('blocks final validation before compiled documents are ready', async () => {
+    application.cvTex = '';
+    application.cvDownloadReady = false;
+
+    await expect(service.update(userId, applicationId, { status: 'reviewed' })).rejects.toMatchObject({
+      message: 'cv_agent_final_validation_requires_compiled_documents'
+    });
+    await expect(service.update(userId, applicationId, { status: 'sent' })).rejects.toMatchObject({
+      message: 'cv_agent_final_validation_requires_compiled_documents'
+    });
+    await expect(service.update(userId, applicationId, { status: 'archived' })).resolves.toEqual(expect.objectContaining({ status: 'archived' }));
   });
 
   it('creates missing sessions and rejects invalid identifiers or missing records', async () => {

@@ -205,7 +205,12 @@ export class CvAgentService {
 
   async update(userId: string, id: string, input: UpdateCvApplicationDto) {
     const document = await this.findOwned(userId, id);
-    if (input.status) document.status = input.status;
+    if (input.status) {
+      if ((input.status === 'reviewed' || input.status === 'sent') && !this.compilationReady(document)) {
+        throw new BadRequestException('cv_agent_final_validation_requires_compiled_documents');
+      }
+      document.status = input.status;
+    }
     if (input.notes !== undefined) document.notes = input.notes.trim();
     await document.save();
     return this.serialize(document);
@@ -303,6 +308,10 @@ export class CvAgentService {
   }
 
   private referenceSummaries(references: CvAgentHistoricalReference[]) { return references.map(({ path, tagline, score, textSize }) => ({ path, tagline, score, textSize })); }
+
+  private compilationReady(document: CvApplicationDocument): boolean {
+    return Boolean(document.cvTex && document.cvDownloadReady && (!document.includeLetter || (document.letterTex && document.letterDownloadReady)));
+  }
 
   private async sessionDocument(userId: string): Promise<CvAgentSessionDocument> {
     const ownerId = this.objectId(userId);
