@@ -5,6 +5,7 @@ import {
   CvAgentDraft,
   CvAgentGeneratorService
 } from './cv-agent-generator.service';
+import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
 import { CvAgentProviderService } from './cv-agent-provider.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
@@ -205,7 +206,8 @@ describe('CV agent branch coverage', () => {
       {} as CvService,
       {} as CvAgentGeneratorService,
       {} as CvAgentRendererService,
-      {} as CvAgentLatexService
+      {} as CvAgentLatexService,
+      {} as CvAgentKnowledgeService
     );
     const internal = service as unknown as ServicePrivate;
 
