@@ -48,7 +48,10 @@ export class CvAgentKnowledgeService {
 
   async upsert(userId: string, payload: CvAgentKnowledgePayload): Promise<void> {
     const ownerId = this.objectId(userId);
-    const existing = await this.knowledge.findOne({ userId: ownerId }).lean().exec();
+    const model = this.knowledge as Model<CvAgentKnowledgeDocument> & { findOne?: Model<CvAgentKnowledgeDocument>['findOne'] };
+    const existing = typeof model.findOne === 'function'
+      ? await model.findOne({ userId: ownerId }).lean().exec()
+      : null;
     const existingMemory = this.record(existing?.memory);
     await this.knowledge.updateOne(
       { userId: ownerId },
