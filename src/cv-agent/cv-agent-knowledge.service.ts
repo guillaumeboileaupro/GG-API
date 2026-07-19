@@ -78,7 +78,7 @@ export class CvAgentKnowledgeService {
         version: payload.version,
         profile: payload.profile,
         criteria: payload.criteria,
-        memory: { ...payload.memory, ...this.persistentMemory(existingMemory) },
+        memory: { ...this.persistentMemory(existingMemory), ...payload.memory },
         workflow: payload.workflow,
         historicalReferences: payload.historicalReferences
       } },

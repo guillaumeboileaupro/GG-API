@@ -1,10 +1,26 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { CvAgentArchiveImportService } from './cv-agent-archive-import.service';
 import { CvAgentSourceService } from './cv-agent-source.service';
 import { UsersService } from '../users/users.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 
 const userId = '507f1f77bcf86cd799439011';
+const sqliteBin = process.env.CV_AGENT_SQLITE_BIN || 'sqlite3';
+const sqliteAvailable = (() => {
+  const directory = mkdtempSync(join(tmpdir(), 'cv-agent-sqlite-probe-'));
+  try {
+    execFileSync(sqliteBin, [join(directory, 'probe.db'), 'create table probe (id integer);'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+})();
 
 describe('CvAgentArchiveImportService', () => {
   const sourceService = {
@@ -24,6 +40,7 @@ describe('CvAgentArchiveImportService', () => {
 
   afterEach(() => {
     delete process.env.CV_AGENT_PRIVATE_OWNER_EMAIL;
+    delete process.env.CV_AGENT_SQLITE_BIN;
   });
 
   function service(entries: Record<string, Uint8Array>) {
@@ -104,6 +121,58 @@ describe('CvAgentArchiveImportService', () => {
         ]
       })
     }));
+  });
+
+  (sqliteAvailable ? it : it.skip)('imports a minimal legacy SQLite profile database from the archive', async () => {
+    process.env.CV_AGENT_SQLITE_BIN = sqliteBin;
+    const directory = mkdtempSync(join(tmpdir(), 'cv-agent-sqlite-spec-'));
+    const databasePath = join(directory, 'profile.db');
+    try {
+      try {
+        execFileSync(sqliteBin, [databasePath, `
+          create table facts (id integer primary key autoincrement, category text, fact_key text, value text, status text, confidence real, source_type text, source_ref text, source_date text, created_at text, updated_at text);
+          create table fact_tags (fact_id integer, tag text);
+          create table offers (id integer primary key autoincrement, raw_text text, analysis_json text, created_at text);
+          create table questions (id integer primary key autoincrement, offer_id integer, question_key text, question_text text, rationale text, requirement text, priority integer, status text, answer_text text, created_at text, answered_at text);
+          create table matches (id integer primary key autoincrement, offer_id integer, score integer, result_json text, validated integer, created_at text);
+          create table chat_messages (id integer primary key autoincrement, role text, content text, created_at text);
+          insert into facts (category, fact_key, value, status, confidence, source_type, source_ref, source_date, created_at, updated_at) values ('identity', 'city', 'Toulouse', 'confirmed', 1.0, 'sqlite', 'fixture', '2026-01-01', '2026-01-01', '2026-01-01');
+          insert into fact_tags (fact_id, tag) values (1, 'location');
+          insert into offers (raw_text, analysis_json, created_at) values ('Offer text', '{}', '2026-01-01');
+          insert into questions (offer_id, question_key, question_text, rationale, requirement, priority, status, answer_text, created_at, answered_at) values (1, 'q1', 'Question?', 'Rationale', 'Req', 50, 'answered', 'Answer', '2026-01-01', '2026-01-02');
+          insert into matches (offer_id, score, result_json, validated, created_at) values (1, 80, '{}', 1, '2026-01-01');
+          insert into chat_messages (role, content, created_at) values ('user', 'Bonjour', '2026-01-01');
+        `]);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+        throw error;
+      }
+
+      const result = await service({
+        'data/profile.db': readFileSync(databasePath),
+        'private_profile_seed_guillaume.json': Buffer.from(JSON.stringify({ facts: [] }))
+      }).importZip(userId, file());
+
+      expect(result.legacySqlite).toBe(true);
+      expect(knowledgeService.upsert).toHaveBeenCalledWith(userId, expect.objectContaining({
+        memory: expect.objectContaining({
+          importedArchive: expect.objectContaining({ sqliteFacts: 1 }),
+          legacyProfileDb: expect.objectContaining({
+            path: 'data/profile.db',
+            facts: [expect.objectContaining({ category: 'identity', fact_key: 'city', tags: ['location'] })],
+            offers: [expect.objectContaining({ raw_text: 'Offer text' })],
+            questions: [expect.objectContaining({ question_key: 'q1' })],
+            matches: [expect.objectContaining({ score: 80 })],
+            chatMessages: [expect.objectContaining({ content: 'Bonjour' })]
+          })
+        })
+      }));
+      expect(knowledgeService.appendLearnedFacts).toHaveBeenCalledWith(userId, [
+        expect.objectContaining({ category: 'identity', factKey: 'city', value: 'Toulouse', tags: ['location'] })
+      ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('rejects unsafe paths and non-owner imports', async () => {

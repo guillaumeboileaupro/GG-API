@@ -1,5 +1,10 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
-import { createHash } from 'crypto';
+import { execFile } from 'child_process';
+import { createHash, randomUUID } from 'crypto';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { promisify } from 'util';
 import { UsersService } from '../users/users.service';
 import { CvAgentKnowledgeService, CvAgentLearnedFact } from './cv-agent-knowledge.service';
 import { corpusTokens, historicalCvFragments, historicalCvTagline, plainLatexText } from './cv-agent-corpus';
@@ -23,10 +28,23 @@ type ImportSummary = {
   skippedReasons: Record<string, number>;
   facts: number;
   competencies: number;
+  legacySqlite: boolean;
   status?: Awaited<ReturnType<CvAgentSourceService['status']>>;
 };
 
 type JsonRecord = Record<string, unknown>;
+type LegacySqliteProfile = {
+  path: string;
+  checksum: string;
+  facts: JsonRecord[];
+  factTags: JsonRecord[];
+  offers: JsonRecord[];
+  questions: JsonRecord[];
+  matches: JsonRecord[];
+  chatMessages: JsonRecord[];
+};
+
+const execFileAsync = promisify(execFile);
 
 @Injectable()
 export class CvAgentArchiveImportService {
@@ -54,12 +72,18 @@ export class CvAgentArchiveImportService {
 
     const sources: ImportedCvAgentSource[] = [];
     const skippedReasons: Record<string, number> = {};
+    let legacySqliteEntry: { path: string; data: Uint8Array } | null = null;
     let totalUncompressed = 0;
     for (const entry of entries) {
       const path = root && entry.path.startsWith(root) ? entry.path.slice(root.length) : entry.path;
       const data = entry.data;
       totalUncompressed += data.length;
       if (totalUncompressed > this.maxUncompressedBytes) throw new BadRequestException('cv_agent_archive_too_large');
+      if (/^data\/profile\.db$/i.test(path)) {
+        legacySqliteEntry = { path, data };
+        skippedReasons.legacy_sqlite_imported = (skippedReasons.legacy_sqlite_imported || 0) + 1;
+        continue;
+      }
       const skipReason = this.skipReason(path, data.length);
       if (skipReason) {
         skippedReasons[skipReason] = (skippedReasons[skipReason] || 0) + 1;
@@ -83,16 +107,18 @@ export class CvAgentArchiveImportService {
     const counts: Record<string, number> = {};
     for (const source of sources) counts[source.kind] = (counts[source.kind] || 0) + 1;
     let status: ImportSummary['status'];
+    let legacySqlite: LegacySqliteProfile | null = null;
     if (!dryRun) {
+      legacySqlite = legacySqliteEntry ? await this.importLegacySqlite(legacySqliteEntry.path, legacySqliteEntry.data) : null;
       await this.sourceService.replaceSnapshot(userId, sources);
-      await this.importStructuredKnowledge(userId, archiveName, checksum, sources);
+      await this.importStructuredKnowledge(userId, archiveName, checksum, sources, legacySqlite);
       status = await this.sourceService.status(userId);
     }
     const structured = this.structuredSummary(sources);
-    return { ok: true, dryRun, archiveName, checksum, totalEntries: entries.length, imported: sources.length, skipped: entries.length - sources.length, counts, skippedReasons, ...structured, status };
+    return { ok: true, dryRun, archiveName, checksum, totalEntries: entries.length, imported: sources.length, skipped: entries.length - sources.length, counts, skippedReasons, ...structured, legacySqlite: Boolean(legacySqliteEntry), status };
   }
 
-  private async importStructuredKnowledge(userId: string, archiveName: string, checksum: string, sources: ImportedCvAgentSource[]): Promise<void> {
+  private async importStructuredKnowledge(userId: string, archiveName: string, checksum: string, sources: ImportedCvAgentSource[], legacySqlite: LegacySqliteProfile | null): Promise<void> {
     const seed = this.jsonSource(sources, /(^|\/)private_profile_seed_guillaume\.json$/i);
     const profile = this.jsonSource(sources, /(^|\/)guillaume_profile_connaissance_complete_v4\.json$/i)
       || this.jsonSource(sources, /(^|\/)guillaume_profile_connaissance_complete_v4\(\d+\)\.json$/i);
@@ -101,7 +127,8 @@ export class CvAgentArchiveImportService {
       .map((source) => ({ path: source.path, content: this.parseJson(source.content) }))
       .filter((item): item is { path: string; content: JsonRecord } => Boolean(item.content));
     const seedFacts = this.records(seed?.facts);
-    const learnedFacts = seedFacts.map((fact) => this.learnedFact(fact)).filter((fact): fact is CvAgentLearnedFact => Boolean(fact));
+    const sqliteFacts = legacySqlite?.facts || [];
+    const learnedFacts = [...seedFacts, ...sqliteFacts].map((fact) => this.learnedFact(fact)).filter((fact): fact is CvAgentLearnedFact => Boolean(fact));
     const profileRecord = this.record(profile);
     const yamlProfiles = sources
       .filter((source) => source.kind === 'profile' && /\.ya?ml$/i.test(source.path))
@@ -145,9 +172,21 @@ export class CvAgentArchiveImportService {
           importedAt: new Date().toISOString(),
           sourceFiles: sources.length,
           seedFacts: seedFacts.length,
+          sqliteFacts: sqliteFacts.length,
           competencies: Object.keys(this.record(profileRecord.competencies)).length
         },
         importedSeedFacts: seedFacts,
+        legacyProfileDb: legacySqlite ? {
+          importedAt: new Date().toISOString(),
+          path: legacySqlite.path,
+          checksum: legacySqlite.checksum,
+          facts: legacySqlite.facts,
+          factTags: legacySqlite.factTags,
+          chatMessages: legacySqlite.chatMessages,
+          offers: legacySqlite.offers,
+          questions: legacySqlite.questions,
+          matches: legacySqlite.matches
+        } : undefined,
         yamlProfiles
       },
       workflow: {
@@ -248,6 +287,52 @@ export class CvAgentArchiveImportService {
     } catch {
       return null;
     }
+  }
+
+  private async importLegacySqlite(path: string, data: Uint8Array): Promise<LegacySqliteProfile> {
+    const directory = await mkdtemp(join(tmpdir(), 'cv-agent-sqlite-'));
+    const databasePath = join(directory, `${randomUUID()}.db`);
+    try {
+      await writeFile(databasePath, Buffer.from(data));
+      const tables = new Set((await this.querySqlite(databasePath, "select name from sqlite_master where type='table'"))
+        .map((row) => this.text(row.name))
+        .filter(Boolean));
+      const facts = tables.has('facts') ? await this.querySqlite(databasePath, 'select * from facts limit 5000') : [];
+      const factTags = tables.has('fact_tags') ? await this.querySqlite(databasePath, 'select * from fact_tags limit 20000') : [];
+      const tagsByFact = new Map<string, string[]>();
+      for (const tag of factTags) {
+        const factId = String(tag.fact_id || '');
+        const value = this.text(tag.tag);
+        if (!factId || !value) continue;
+        tagsByFact.set(factId, [...(tagsByFact.get(factId) || []), value]);
+      }
+      const taggedFacts = facts.map((fact) => ({ ...fact, tags: tagsByFact.get(String(fact.id || '')) || [] }));
+      return {
+        path,
+        checksum: createHash('sha256').update(Buffer.from(data)).digest('hex'),
+        facts: taggedFacts,
+        factTags,
+        offers: tables.has('offers') ? await this.querySqlite(databasePath, 'select * from offers limit 5000') : [],
+        questions: tables.has('questions') ? await this.querySqlite(databasePath, 'select * from questions limit 10000') : [],
+        matches: tables.has('matches') ? await this.querySqlite(databasePath, 'select * from matches limit 5000') : [],
+        chatMessages: tables.has('chat_messages') ? await this.querySqlite(databasePath, 'select * from chat_messages order by id desc limit 100') : []
+      };
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  private async querySqlite(databasePath: string, sql: string): Promise<JsonRecord[]> {
+    const { stdout } = await execFileAsync(this.sqliteBinary(), ['-json', databasePath, sql], { maxBuffer: 16 * 1024 * 1024 });
+    try {
+      return this.records(JSON.parse(stdout || '[]') as unknown);
+    } catch {
+      return [];
+    }
+  }
+
+  private sqliteBinary(): string {
+    return process.env.CV_AGENT_SQLITE_BIN || 'sqlite3';
   }
 
   private sourceMetadata(path: string, kind: CvAgentSourceKind, content: string): Record<string, unknown> {
