@@ -18,7 +18,6 @@ import { CvAgentAnswer, CvAgentDraft, CvAgentGeneratorService } from './cv-agent
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentDocumentKind, CvAgentLatexService } from './cv-agent-latex.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
-import { CvAgentRepositoryImportService } from './cv-agent-repository-import.service';
 import { CvAgentSourceService } from './cv-agent-source.service';
 import { CvApplication, CvApplicationDocument } from './schemas/cv-application.schema';
 import { CvAgentChatMessage, CvAgentSession, CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
@@ -37,7 +36,6 @@ export class CvAgentService {
     private readonly latex: CvAgentLatexService,
     @Optional() private readonly knowledgeService?: CvAgentKnowledgeService,
     @Optional() private readonly sourceService?: CvAgentSourceService,
-    @Optional() private readonly repositoryImport?: CvAgentRepositoryImportService,
     @Optional() private readonly editorialGuard?: CvAgentEditorialGuardService
   ) {}
 
@@ -48,8 +46,8 @@ export class CvAgentService {
   }
 
   syncSources(userId: string) {
-    if (!this.repositoryImport) throw new BadRequestException('cv_agent_source_import_unavailable');
-    return this.repositoryImport.syncForUser(userId);
+    void userId;
+    throw new BadRequestException('cv_agent_source_remote_sync_disabled');
   }
 
   async list(userId: string) {
@@ -250,8 +248,12 @@ export class CvAgentService {
     document.targetedCv = result.targetedCv;
     document.questions = [];
     document.coverLetter = result.draft.coverLetterBody;
-    document.cvTex = this.renderer.renderCv(context.profile, result.draft);
-    document.letterTex = includeLetter ? this.renderer.renderLetter(context.profile, document.company, document.role, result.draft.coverLetterBody, letterLang) : '';
+    const cvTex = this.renderer.renderCv(context.profile, result.draft);
+    const letterTex = includeLetter ? this.renderer.renderLetter(context.profile, document.company, document.role, result.draft.coverLetterBody, letterLang) : '';
+    await this.latex.compile(cvTex, 'cv');
+    if (letterTex) await this.latex.compile(letterTex, 'letter');
+    document.cvTex = cvTex;
+    document.letterTex = letterTex;
     document.cvDownloadReady = true;
     document.letterDownloadReady = Boolean(document.letterTex);
     document.status = 'generated';

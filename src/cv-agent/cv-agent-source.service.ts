@@ -3,10 +3,12 @@ import { Injectable, NotFoundException, ServiceUnavailableException } from '@nes
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { corpusTokens, CvAgentHistoricalReference, historicalReference } from './cv-agent-corpus';
-import { CvAgentSource, CvAgentSourceDocument, CvAgentSourceKind } from './schemas/cv-agent-source.schema';
+import { CvAgentSource, CvAgentSourceDocument, CvAgentSourceKind, CvAgentSourceType } from './schemas/cv-agent-source.schema';
 
 export type ImportedCvAgentSource = {
   repository: string;
+  sourceType?: CvAgentSourceType;
+  archiveName?: string;
   branch: string;
   commitSha: string;
   path: string;
@@ -31,6 +33,9 @@ export class CvAgentSourceService {
           update: { $set: {
             ...item,
             userId: ownerId,
+            sourceType: item.sourceType || 'manual_import',
+            archiveName: item.archiveName || '',
+            importedAt: new Date(),
             checksum: createHash('sha256').update(item.content).digest('hex'),
             metadata: item.metadata || {}
           } },
@@ -47,7 +52,7 @@ export class CvAgentSourceService {
   async status(userId: string) {
     const documents = await this.sources
       .find({ userId: this.objectId(userId) })
-      .select({ kind: 1, repository: 1, branch: 1, commitSha: 1, updatedAt: 1 })
+      .select({ kind: 1, repository: 1, sourceType: 1, archiveName: 1, branch: 1, commitSha: 1, importedAt: 1, updatedAt: 1 })
       .sort({ updatedAt: -1 })
       .lean()
       .exec();
@@ -58,9 +63,11 @@ export class CvAgentSourceService {
       total: documents.length,
       counts,
       repository: latest?.repository || '',
+      sourceType: latest?.sourceType || '',
+      archiveName: latest?.archiveName || '',
       branch: latest?.branch || '',
       commitSha: latest?.commitSha || '',
-      importedAt: latest?.updatedAt instanceof Date ? latest.updatedAt.toISOString() : ''
+      importedAt: latest?.importedAt instanceof Date ? latest.importedAt.toISOString() : latest?.updatedAt instanceof Date ? latest.updatedAt.toISOString() : ''
     };
   }
 

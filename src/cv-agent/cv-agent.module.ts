@@ -4,6 +4,7 @@ import { CvModule } from '../cv/cv.module';
 import { UsersModule } from '../users/users.module';
 import { AdminOnlyGuard } from '../common/admin.guard';
 import { CvAgentController } from './cv-agent.controller';
+import { CvAgentArchiveImportService } from './cv-agent-archive-import.service';
 import { CvAgentDeterministicMatchService } from './cv-agent-deterministic-match.service';
 import { CvAgentEditorialGuardService } from './cv-agent-editorial-guard.service';
 import { CvAgentEnhancedGeneratorService } from './cv-agent-enhanced-generator.service';
@@ -39,6 +40,7 @@ const mongoModels = MongooseModule.forFeature([
     CvAgentDeterministicMatchService,
     CvAgentMemoryLearningService,
     CvAgentLegacyMemoryImportService,
+    CvAgentArchiveImportService,
     { provide: CvAgentGeneratorService, useClass: CvAgentEnhancedGeneratorService },
     CvAgentRendererService,
     CvAgentLatexService,

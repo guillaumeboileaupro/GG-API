@@ -140,7 +140,7 @@ describe('CvAgentService', () => {
     };
     renderer = {
       renderCv: jest.fn().mockReturnValue('\\documentclass{altacv}\\begin{document}CV\\end{document}'),
-      renderLetter: jest.fn().mockReturnValue('\\documentclass{article}\\begin{document}Lettre\\end{document}')
+      renderLetter: jest.fn().mockReturnValue('\\documentclass{altacv}\\begin{document}Lettre\\end{document}')
     };
     latex = { compile: jest.fn().mockResolvedValue(Buffer.from('pdf')) };
     service = new CvAgentService(
@@ -252,6 +252,8 @@ describe('CvAgentService', () => {
     }));
     expect(renderer.renderCv).toHaveBeenCalled();
     expect(renderer.renderLetter).toHaveBeenCalledWith(expect.any(Object), 'Example', 'Engineer', 'Lettre ciblée', 'fr');
+    expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}CV\\end{document}', 'cv');
+    expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}Lettre\\end{document}', 'letter');
     expect(application.status).toBe('generated');
     expect(result).toEqual(expect.objectContaining({
       engine: 'typescript',
@@ -278,7 +280,7 @@ describe('CvAgentService', () => {
 
   it('compiles stored renderer output on download', async () => {
     application.cvTex = '\\documentclass{altacv}\\begin{document}CV\\end{document}';
-    application.letterTex = '\\documentclass{article}\\begin{document}Letter\\end{document}';
+    application.letterTex = '\\documentclass{altacv}\\begin{document}Letter\\end{document}';
     await expect(service.download(userId, applicationId, 'cv')).resolves.toEqual({
       buffer: Buffer.from('pdf'),
       filename: 'example-engineer-CV.pdf'

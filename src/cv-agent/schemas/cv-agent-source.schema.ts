@@ -11,6 +11,8 @@ export type CvAgentSourceKind =
   | 'test'
   | 'other';
 
+export type CvAgentSourceType = 'local_zip' | 'github_repository' | 'manual_import';
+
 @Schema({ collection: 'cv_agent_sources', timestamps: true })
 export class CvAgentSource {
   @Prop({ type: Types.ObjectId, required: true, index: true })
@@ -18,6 +20,12 @@ export class CvAgentSource {
 
   @Prop({ required: true, trim: true })
   repository!: string;
+
+  @Prop({ required: true, trim: true, default: 'manual_import', index: true })
+  sourceType!: CvAgentSourceType;
+
+  @Prop({ required: true, trim: true, default: '' })
+  archiveName!: string;
 
   @Prop({ required: true, trim: true })
   branch!: string;
@@ -40,6 +48,9 @@ export class CvAgentSource {
   @Prop({ type: Object, default: {} })
   metadata!: Record<string, unknown>;
 
+  @Prop({ type: Date, default: Date.now, index: true })
+  importedAt!: Date;
+
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -47,3 +58,4 @@ export class CvAgentSource {
 export const CvAgentSourceSchema = SchemaFactory.createForClass(CvAgentSource);
 CvAgentSourceSchema.index({ userId: 1, path: 1 }, { unique: true });
 CvAgentSourceSchema.index({ userId: 1, kind: 1, updatedAt: -1 });
+CvAgentSourceSchema.index({ userId: 1, sourceType: 1, importedAt: -1 });

@@ -74,7 +74,7 @@ export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
       historicalReferences: GUILLAUME_HISTORICAL_REFERENCE_RULES
     });
 
-    if (String(process.env.CV_AGENT_SYNC_SOURCE_ON_START || 'true').toLowerCase() !== 'false') {
+    if (String(process.env.CV_AGENT_SYNC_SOURCE_ON_START || 'false').toLowerCase() === 'true') {
       try {
         const status = await this.repositoryImport.syncForUser(ownerId);
         this.logger.log(`CV repository synchronized: ${status.total} text sources.`);

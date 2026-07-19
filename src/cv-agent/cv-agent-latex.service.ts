@@ -51,7 +51,11 @@ export class CvAgentLatexService {
       if (metadata.size <= 0 || metadata.size > MAX_PDF_BYTES) {
         throw new InternalServerErrorException('cv_agent_pdf_invalid');
       }
-      return await readFile(pdfPath);
+      const pdf = await readFile(pdfPath);
+      if (!pdf.subarray(0, 4).equals(Buffer.from('%PDF'))) {
+        throw new InternalServerErrorException('cv_agent_pdf_invalid');
+      }
+      return pdf;
     } catch (error) {
       if (error instanceof BadRequestException || error instanceof InternalServerErrorException) throw error;
       throw new InternalServerErrorException('cv_agent_latex_compile_failed');
@@ -71,7 +75,7 @@ export class CvAgentLatexService {
     if (kind === 'cv' && !/\\documentclass(?:\[[^\]]*\])?\{altacv\}/i.test(value)) {
       throw new BadRequestException('cv_agent_altacv_template_required');
     }
-    if (kind === 'letter' && !/\\documentclass(?:\[[^\]]*\])?\{(?:letter|article|altacv)\}/i.test(value)) {
+    if (kind === 'letter' && !/\\documentclass(?:\[[^\]]*\])?\{altacv\}/i.test(value)) {
       throw new BadRequestException('cv_agent_letter_template_invalid');
     }
     if (FORBIDDEN_TEX.test(value)) {

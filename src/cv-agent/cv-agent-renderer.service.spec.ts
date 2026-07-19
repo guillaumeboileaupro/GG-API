@@ -69,9 +69,10 @@ describe('CvAgentRendererService', () => {
 
   it('renders a deterministic letter without accepting model LaTeX', () => {
     const tex = service.renderLetter(profile, 'Example & Co', 'Engineer_1', draft.coverLetterBody, 'fr');
-    expect(tex).toContain('\\documentclass[11pt,a4paper]{article}');
+    expect(tex).toContain('\\documentclass[10pt,a4paper,ragged2e,withhyper]{altacv}');
     expect(tex).toContain('Example \\& Co');
     expect(tex).toContain('Candidature — Engineer\\_1');
+    expect(tex).toContain('\\makecvheader');
     expect(tex).toContain('Madame, Monsieur,');
     expect(tex).toContain('Premier paragraphe.');
     expect(tex).toContain('Cordialement,');

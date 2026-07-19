@@ -141,26 +141,37 @@ export class CvAgentRendererService {
     const greeting = language === 'fr' ? 'Madame, Monsieur,' : 'Dear Hiring Team,';
     const closing = language === 'fr' ? 'Cordialement,' : 'Sincerely,';
     const paragraphs = body.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean);
-    return String.raw`\documentclass[11pt,a4paper]{article}
+    return String.raw`\documentclass[10pt,a4paper,ragged2e,withhyper]{altacv}
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
-\usepackage[margin=2.2cm]{geometry}
-\usepackage{lmodern}
+\geometry{left=1.65cm,right=1.65cm,top=1.25cm,bottom=1.35cm}
+\usepackage[rm]{roboto}
+\usepackage[defaultsans]{lato}
 \usepackage{parskip}
 \usepackage{hyperref}
 \hypersetup{hidelinks}
+\renewcommand{\familydefault}{\sfdefault}
+\definecolor{SlateGrey}{HTML}{2E2E2E}
+\definecolor{LightGrey}{HTML}{666666}
+\definecolor{DarkPastelRed}{HTML}{8AC0D9}
+\definecolor{PastelRed}{HTML}{00B0DA}
+\definecolor{GoldenEarth}{HTML}{B4AD0C}
+\colorlet{name}{black}
+\colorlet{heading}{DarkPastelRed}
+\colorlet{headingrule}{GoldenEarth}
+\colorlet{accent}{PastelRed}
+\colorlet{emphasis}{SlateGrey}
+\colorlet{body}{LightGrey}
 \begin{document}
-\begin{flushright}
-${this.escape(fullName)}\\
-${this.escape(location)}\\
-${email ? `\\href{mailto:${this.escapeUrl(email)}}{${this.escape(email)}}\\` : ''}
-${phone ? `${this.escape(phone)}\\` : ''}
-\end{flushright}
-\vspace{0.5cm}
-\textbf{${this.escape(company)}}\\
-\vspace{0.6cm}
-\textbf{${this.escape(subject)}}
-\vspace{0.6cm}
+\name{${this.escape(fullName)}}
+\tagline{${this.escape(subject)}}
+\personalinfo{${[
+      email ? `\\email{${this.escape(email)}}` : '',
+      phone ? `\\phone{${this.escape(phone)}}` : '',
+      location ? `\\location{${this.escape(location)}}` : ''
+    ].filter(Boolean).join('\n  ')}}
+\makecvheader
+\cvsection{${this.escape(company)}}
 
 ${this.escape(greeting)}
 

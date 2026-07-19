@@ -20,7 +20,7 @@ const mockedStat = stat as jest.MockedFunction<typeof stat>;
 const mockedWriteFile = writeFile as jest.MockedFunction<typeof writeFile>;
 
 const cvTex = '\\documentclass{altacv}\n\\begin{document}\nCV\n\\end{document}';
-const letterTex = '\\documentclass{article}\n\\begin{document}\nLettre\n\\end{document}';
+const letterTex = '\\documentclass{altacv}\n\\begin{document}\nLettre\n\\end{document}';
 
 describe('CvAgentLatexService', () => {
   beforeEach(() => {
@@ -61,6 +61,7 @@ describe('CvAgentLatexService', () => {
     ['', 'cv_agent_latex_invalid', 'cv'],
     ['\\documentclass{altacv}', 'cv_agent_latex_document_missing', 'cv'],
     ['\\documentclass{article}\n\\begin{document}x\\end{document}', 'cv_agent_altacv_template_required', 'cv'],
+    ['\\documentclass{article}\n\\begin{document}x\\end{document}', 'cv_agent_letter_template_invalid', 'letter'],
     ['\\documentclass{book}\n\\begin{document}x\\end{document}', 'cv_agent_letter_template_invalid', 'letter'],
     ['\\documentclass{altacv}\n\\begin{document}\\input{secret}\\end{document}', 'cv_agent_latex_forbidden_command', 'cv'],
     ['\\documentclass{altacv}\n\\begin{document}\\write18{cmd}\\end{document}', 'cv_agent_latex_forbidden_command', 'cv']
@@ -76,6 +77,13 @@ describe('CvAgentLatexService', () => {
 
   it.each([0, 15 * 1024 * 1024 + 1])('rejects an invalid PDF size of %s bytes', async (size) => {
     mockedStat.mockResolvedValue({ size } as Awaited<ReturnType<typeof stat>>);
+    await expect(new CvAgentLatexService().compile(cvTex, 'cv')).rejects.toMatchObject({ message: 'cv_agent_pdf_invalid' });
+    expect(mockedRm).toHaveBeenCalled();
+  });
+
+  it('rejects a compiled file that is not a PDF', async () => {
+    mockedReadFile.mockResolvedValue(Buffer.from('not a pdf'));
+
     await expect(new CvAgentLatexService().compile(cvTex, 'cv')).rejects.toMatchObject({ message: 'cv_agent_pdf_invalid' });
     expect(mockedRm).toHaveBeenCalled();
   });

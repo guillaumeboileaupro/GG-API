@@ -18,8 +18,9 @@ export class CvAgentRepositoryImportService {
 
   async syncForUser(userId: string) {
     await this.assertPrivateOwner(userId);
-    const repository = String(process.env.CV_AGENT_SOURCE_REPOSITORY || 'guillaumeboileaupro/CV').trim();
+    const repository = String(process.env.CV_AGENT_SOURCE_REPOSITORY || '').trim();
     const branch = String(process.env.CV_AGENT_SOURCE_BRANCH || 'main').trim();
+    if (!repository) throw new ServiceUnavailableException('cv_agent_source_repository_not_configured');
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new ServiceUnavailableException('cv_agent_source_repository_invalid');
     const commit = await this.githubJson<GitHubCommitResponse>(`https://api.github.com/repos/${repository}/commits/${encodeURIComponent(branch)}`);
     const commitSha = String(commit.sha || '').trim();
@@ -35,7 +36,7 @@ export class CvAgentRepositoryImportService {
         const response = await fetch(`https://raw.githubusercontent.com/${repository}/${commitSha}/${path.split('/').map(encodeURIComponent).join('/')}`, { headers: { 'User-Agent': 'GG-CV-Agent' } });
         if (!response.ok) throw new ServiceUnavailableException(`cv_agent_source_fetch_failed:${path}`);
         const content = await response.text();
-        return { repository, branch, commitSha, path, kind: this.kind(path), content, metadata: { size: content.length } } satisfies ImportedCvAgentSource;
+        return { repository, sourceType: 'github_repository', archiveName: '', branch, commitSha, path, kind: this.kind(path), content, metadata: { size: content.length } } satisfies ImportedCvAgentSource;
       }));
       sources.push(...imported);
     }

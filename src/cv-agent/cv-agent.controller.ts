@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminOnlyGuard } from '../common/admin.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { CvAgentLegacyMemoryImportService } from './cv-agent-legacy-memory-import.service';
+import { CvAgentArchiveImportService } from './cv-agent-archive-import.service';
 import { CvAgentService } from './cv-agent.service';
 import { AnalyzeCvApplicationDto, AnswerCvApplicationDto, ChatCvAgentDto, GenerateCvApplicationDto, ProposePublicCvProfileDto, ReviseCvApplicationDto, UpdateCvApplicationDto } from './dto/cv-application.dto';
 
@@ -15,12 +16,25 @@ import { AnalyzeCvApplicationDto, AnswerCvApplicationDto, ChatCvAgentDto, Genera
 export class CvAgentController {
   constructor(
     private readonly cvAgentService: CvAgentService,
-    @Optional() private readonly legacyMemory?: CvAgentLegacyMemoryImportService
+    @Optional() private readonly legacyMemory?: CvAgentLegacyMemoryImportService,
+    @Optional() private readonly archiveImport?: CvAgentArchiveImportService
   ) {}
 
   @Get('models') models() { return this.cvAgentService.models(); }
   @Get('sources/status') sourceStatus(@CurrentUser() user: { userId: string }) { return this.cvAgentService.sourceStatus(user.userId); }
   @Post('sources/sync') syncSources(@CurrentUser() user: { userId: string }) { return this.cvAgentService.syncSources(user.userId); }
+
+  @Post('sources/import-zip')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 250 * 1024 * 1024, files: 1 } }))
+  importSourcesZip(
+    @CurrentUser() user: { userId: string },
+    @UploadedFile() file?: Express.Multer.File,
+    @Body('dryRun') dryRun?: string
+  ) {
+    if (!this.archiveImport) throw new BadRequestException('cv_agent_archive_import_unavailable');
+    if (!file?.buffer?.length) throw new BadRequestException('cv_agent_archive_file_missing');
+    return this.archiveImport.importZip(user.userId, file, dryRun === 'true');
+  }
 
   @Post('memory/import')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 50 * 1024 * 1024, files: 1 } }))

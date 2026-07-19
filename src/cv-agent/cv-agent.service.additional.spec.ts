@@ -5,7 +5,6 @@ import { CvAgentGeneratorService } from './cv-agent-generator.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
-import { CvAgentRepositoryImportService } from './cv-agent-repository-import.service';
 import { CvAgentService } from './cv-agent.service';
 import { CvAgentSourceService } from './cv-agent-source.service';
 import { CvApplicationDocument } from './schemas/cv-application.schema';
@@ -14,12 +13,11 @@ import { CvAgentSessionDocument } from './schemas/cv-agent-session.schema';
 const userId = '507f1f77bcf86cd799439011';
 const applicationId = '507f1f77bcf86cd799439012';
 const cvTex = '\\documentclass{altacv}CV';
-const letterTex = '\\documentclass{article}Lettre';
+const letterTex = '\\documentclass{altacv}Lettre';
 
 function buildService(options: {
   application?: Partial<CvApplicationDocument>;
   sourceService?: Partial<CvAgentSourceService>;
-  repositoryImport?: Partial<CvAgentRepositoryImportService>;
   knowledgeService?: Partial<CvAgentKnowledgeService>;
 } = {}) {
   const application = {
@@ -62,8 +60,7 @@ function buildService(options: {
     renderer as unknown as CvAgentRendererService,
     latex as unknown as CvAgentLatexService,
     options.knowledgeService as CvAgentKnowledgeService | undefined,
-    options.sourceService as CvAgentSourceService | undefined,
-    options.repositoryImport as CvAgentRepositoryImportService | undefined
+    options.sourceService as CvAgentSourceService | undefined
   );
 
   return { service, application, generator, session };
@@ -83,19 +80,17 @@ describe('CvAgentService additional coverage', () => {
     });
   });
 
-  it('delegates source status and repository synchronization', async () => {
-    const status = { total: 2, counts: { profile: 1 }, repository: 'guillaumeboileaupro/CV', branch: 'main' };
+  it('delegates source status and rejects remote repository synchronization', async () => {
+    const status = { total: 2, counts: { profile: 1 }, repository: 'Resume_guillaume_boileau_phd.zip', branch: 'local' };
     const sourceService = { status: jest.fn().mockResolvedValue(status) };
-    const repositoryImport = { syncForUser: jest.fn().mockResolvedValue(status) };
-    const { service } = buildService({ sourceService, repositoryImport });
+    const { service } = buildService({ sourceService });
 
     await expect(service.sourceStatus(userId)).resolves.toEqual(status);
-    await expect(service.syncSources(userId)).resolves.toEqual(status);
+    expect(() => service.syncSources(userId)).toThrow(BadRequestException);
     expect(sourceService.status).toHaveBeenCalledWith(userId);
-    expect(repositoryImport.syncForUser).toHaveBeenCalledWith(userId);
   });
 
-  it('rejects synchronization when repository import is unavailable', () => {
+  it('rejects synchronization because remote source sync is disabled', () => {
     const { service } = buildService();
 
     expect(() => service.syncSources(userId)).toThrow(BadRequestException);
