@@ -1,46 +1,43 @@
 import { Injectable } from '@nestjs/common';
 import { CvAgentDeterministicMatchService } from './cv-agent-deterministic-match.service';
 import { CvAgentGeneratorService } from './cv-agent-generator.service';
+import { CvAgentMemoryLearningService } from './cv-agent-memory-learning.service';
 import { CvAgentProviderService } from './cv-agent-provider.service';
 
+type Input<K extends keyof CvAgentGeneratorService> = CvAgentGeneratorService[K] extends (...args: infer A) => unknown ? A[0] : never;
 type JsonRecord = Record<string, unknown>;
-
-type ChatInput = Parameters<CvAgentGeneratorService['chat']>[0];
-type AnalyzeInput = Parameters<CvAgentGeneratorService['analyze']>[0];
-type GenerateInput = Parameters<CvAgentGeneratorService['generate']>[0];
-type PublicProfileInput = Parameters<CvAgentGeneratorService['proposePublicProfile']>[0];
 
 @Injectable()
 export class CvAgentEnhancedGeneratorService extends CvAgentGeneratorService {
   constructor(
     provider: CvAgentProviderService,
-    private readonly deterministicMatch: CvAgentDeterministicMatchService
-  ) {
-    super(provider);
+    private readonly matcher: CvAgentDeterministicMatchService,
+    private readonly learner: CvAgentMemoryLearningService
+  ) { super(provider); }
+
+  override async chat(input: Input<'chat'>) {
+    const profile = this.contract(input.profile);
+    const result = await super.chat({ ...input, profile });
+    const message = [...input.messages].reverse().find((item) => item.role === 'user')?.content;
+    if (message) await this.learner.learnAfterSuccessfulChat(profile, message, result.selector);
+    return result;
   }
 
-  override chat(input: ChatInput) {
-    return super.chat({ ...input, profile: this.withExecutionContract(input.profile) });
-  }
-
-  override async analyze(input: AnalyzeInput) {
-    const profile = this.withExecutionContract(input.profile);
+  override async analyze(input: Input<'analyze'>) {
+    const profile = this.contract(input.profile);
     const result = await super.analyze({ ...input, profile });
-    return {
-      ...result,
-      analysis: this.deterministicMatch.enrich(profile, input.offerText, input.role, result.analysis)
-    };
+    return { ...result, analysis: this.matcher.enrich(profile, input.offerText, input.role, result.analysis) };
   }
 
-  override generate(input: GenerateInput) {
-    return super.generate({ ...input, profile: this.withExecutionContract(input.profile) });
+  override generate(input: Input<'generate'>) {
+    return super.generate({ ...input, profile: this.contract(input.profile) });
   }
 
-  override proposePublicProfile(input: PublicProfileInput) {
-    return super.proposePublicProfile({ ...input, profile: this.withExecutionContract(input.profile) });
+  override proposePublicProfile(input: Input<'proposePublicProfile'>) {
+    return super.proposePublicProfile({ ...input, profile: this.contract(input.profile) });
   }
 
-  private withExecutionContract(profile: JsonRecord): JsonRecord {
+  private contract(profile: JsonRecord): JsonRecord {
     return {
       ...profile,
       mandatoryAgentExecutionContract: {
@@ -50,18 +47,18 @@ export class CvAgentEnhancedGeneratorService extends CvAgentGeneratorService {
           maximumReferences: 6,
           noMasterCv: true,
           compareEverySelectedReference: true,
-          synthesizeBestAnglesFromSeveralReferences: true,
+          synthesizeSeveralReferences: true,
           neverCopyOneReferenceMechanically: true
         },
         evidencePolicy: {
           offerRequirementNeverBecomesCandidateSkill: true,
           explicitUserStatementIsUsable: true,
           sourceQuoteRequiredForLearnedFact: true,
-          askOnlyInformationThatCanChangePositioning: true,
+          askOnlyQuestionsThatCanChangePositioning: true,
           doNotAskKnownInformationAgain: true
         },
         documentPolicy: {
-          plainStructuredContentOnly: true,
+          structuredPlainTextOnly: true,
           noModelLatex: true,
           lockedAltaCvTemplate: true,
           twoPagesMaximum: true,
