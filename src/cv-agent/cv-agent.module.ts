@@ -10,6 +10,7 @@ import { CvAgentEnhancedGeneratorService } from './cv-agent-enhanced-generator.s
 import { CvAgentGeneratorService } from './cv-agent-generator.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
 import { CvAgentLatexService } from './cv-agent-latex.service';
+import { CvAgentMemoryLearningService } from './cv-agent-memory-learning.service';
 import { CvAgentPrivateProfileBootstrap } from './cv-agent-private-profile.bootstrap';
 import { CvAgentProviderService } from './cv-agent-provider.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
@@ -21,22 +22,21 @@ import { CvAgentSource, CvAgentSourceSchema } from './schemas/cv-agent-source.sc
 import { CvApplication, CvApplicationSchema } from './schemas/cv-application.schema';
 import { CvAgentSession, CvAgentSessionSchema } from './schemas/cv-agent-session.schema';
 
+const mongoModels = MongooseModule.forFeature([
+  { name: CvApplication.name, schema: CvApplicationSchema },
+  { name: CvAgentSession.name, schema: CvAgentSessionSchema },
+  { name: CvAgentKnowledge.name, schema: CvAgentKnowledgeSchema },
+  { name: CvAgentSource.name, schema: CvAgentSourceSchema }
+]);
+
 @Module({
-  imports: [
-    CvModule,
-    UsersModule,
-    MongooseModule.forFeature([
-      { name: CvApplication.name, schema: CvApplicationSchema },
-      { name: CvAgentSession.name, schema: CvAgentSessionSchema },
-      { name: CvAgentKnowledge.name, schema: CvAgentKnowledgeSchema },
-      { name: CvAgentSource.name, schema: CvAgentSourceSchema }
-    ])
-  ],
+  imports: [CvModule, UsersModule, mongoModels],
   controllers: [CvAgentController],
   providers: [
     CvAgentService,
     CvAgentProviderService,
     CvAgentDeterministicMatchService,
+    CvAgentMemoryLearningService,
     { provide: CvAgentGeneratorService, useClass: CvAgentEnhancedGeneratorService },
     CvAgentRendererService,
     CvAgentLatexService,
