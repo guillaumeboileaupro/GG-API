@@ -6,6 +6,8 @@ describe('CvAgentController', () => {
   const user = { userId: '507f1f77bcf86cd799439011' };
   const service = {
     models: jest.fn(),
+    knowledgeSummary: jest.fn(),
+    reimportKnowledge: jest.fn(),
     getSession: jest.fn(),
     chat: jest.fn(),
     clearSession: jest.fn(),
@@ -17,6 +19,7 @@ describe('CvAgentController', () => {
     generate: jest.fn(),
     revise: jest.fn(),
     download: jest.fn(),
+    downloadSource: jest.fn(),
     get: jest.fn(),
     update: jest.fn(),
     remove: jest.fn()
@@ -25,16 +28,22 @@ describe('CvAgentController', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('delegates model, session and chat routes', async () => {
+  it('delegates model, knowledge, session and chat routes', async () => {
     service.models.mockResolvedValue({ options: [] });
+    service.knowledgeSummary.mockResolvedValue({ ownerOnly: true, historicalCvs: 20 });
+    service.reimportKnowledge.mockResolvedValue({ ownerOnly: true, historicalCvs: 21 });
     service.getSession.mockResolvedValue({ messages: [] });
     service.chat.mockResolvedValue({ messages: [] });
     service.clearSession.mockResolvedValue({ messages: [] });
 
     await expect(controller.models()).resolves.toEqual({ options: [] });
+    await expect(controller.knowledge(user)).resolves.toEqual({ ownerOnly: true, historicalCvs: 20 });
+    await expect(controller.reimportKnowledge(user)).resolves.toEqual({ ownerOnly: true, historicalCvs: 21 });
     await expect(controller.getSession(user)).resolves.toEqual({ messages: [] });
     await expect(controller.chat(user, { message: 'Bonjour' })).resolves.toEqual({ messages: [] });
     await expect(controller.clearSession(user)).resolves.toEqual({ messages: [] });
+    expect(service.knowledgeSummary).toHaveBeenCalledWith(user.userId);
+    expect(service.reimportKnowledge).toHaveBeenCalledWith(user.userId);
   });
 
   it('delegates the staged application workflow', async () => {
@@ -83,14 +92,21 @@ describe('CvAgentController', () => {
     await expect(controller.remove(user, 'application')).resolves.toEqual({ ok: true });
   });
 
-  it('returns CV and letter streams', async () => {
+  it('returns PDF and TeX streams for CV and letter', async () => {
     service.download
       .mockResolvedValueOnce({ buffer: Buffer.from('cv'), filename: 'cv.pdf' })
       .mockResolvedValueOnce({ buffer: Buffer.from('letter'), filename: 'letter.pdf' });
+    service.downloadSource
+      .mockResolvedValueOnce({ buffer: Buffer.from('cv-source'), filename: 'cv.tex' })
+      .mockResolvedValueOnce({ buffer: Buffer.from('letter-source'), filename: 'letter.tex' });
 
     await expect(controller.downloadCv(user, 'application')).resolves.toBeInstanceOf(StreamableFile);
     await expect(controller.downloadLetter(user, 'application')).resolves.toBeInstanceOf(StreamableFile);
+    await expect(controller.downloadCvSource(user, 'application')).resolves.toBeInstanceOf(StreamableFile);
+    await expect(controller.downloadLetterSource(user, 'application')).resolves.toBeInstanceOf(StreamableFile);
     expect(service.download).toHaveBeenNthCalledWith(1, user.userId, 'application', 'cv');
     expect(service.download).toHaveBeenNthCalledWith(2, user.userId, 'application', 'letter');
+    expect(service.downloadSource).toHaveBeenNthCalledWith(1, user.userId, 'application', 'cv');
+    expect(service.downloadSource).toHaveBeenNthCalledWith(2, user.userId, 'application', 'letter');
   });
 });
