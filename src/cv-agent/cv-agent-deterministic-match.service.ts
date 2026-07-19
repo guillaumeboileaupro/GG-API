@@ -3,10 +3,34 @@ import { CvAgentAnalysis, CvAgentCompetencyDecision } from './schemas/cv-applica
 
 type JsonRecord = Record<string, unknown>;
 
+const REQUIREMENT_EQUIVALENTS: Record<string, string[]> = {
+  'traitement du signal': ['signal_processing'],
+  'signal processing': ['signal_processing'],
+  statistiques: ['data_science', 'bayesian_inference'],
+  statistique: ['data_science', 'bayesian_inference'],
+  'mathématiques/statistiques appliquées': ['data_science', 'bayesian_inference', 'fisher_analysis'],
+  spatial: ['lisa', 'lisa_ground_segment', 'mission_data_levels'],
+  système: ['validation', 'requirements_analysis', 'v_cycle'],
+  systeme: ['validation', 'requirements_analysis', 'v_cycle'],
+  system: ['validation', 'requirements_analysis', 'v_cycle'],
+  algorithme: ['signal_processing', 'mcmc', 'fisher_analysis'],
+  algorithmes: ['signal_processing', 'mcmc', 'fisher_analysis'],
+  'conception d’algorithmes': ['signal_processing', 'mcmc'],
+  "conception d'algorithmes": ['signal_processing', 'mcmc'],
+  'conception d algorithmes': ['signal_processing', 'mcmc'],
+  'optimisation d’algorithmes': ['signal_processing', 'mcmc'],
+  "optimisation d'algorithmes": ['signal_processing', 'mcmc'],
+  'optimisation d algorithmes': ['signal_processing', 'mcmc'],
+  'langages de programmation': ['python', 'typescript', 'c', 'matlab']
+};
+
+const VALID_DECISIONS = new Set(['yes', 'partial', 'no_evidence', 'unknown', 'contradictory', 'rejected']);
+
 @Injectable()
 export class CvAgentDeterministicMatchService {
   enrich(profile: JsonRecord, offer: string, role: string, analysis: CvAgentAnalysis): CvAgentAnalysis {
     const privateData = this.record(profile.privateKnowledge);
+    const competencies = this.competencies(privateData);
     const evidence = this.strings({
       publicProfile: this.publicPart(profile),
       canonicalProfile: privateData.profile,
@@ -14,7 +38,7 @@ export class CvAgentDeterministicMatchService {
       learnedFacts: privateData.learnedFacts || []
     }).filter((value) => value.length > 1);
     const requirements = this.unique([...analysis.requiredSkills, ...analysis.keywords]).slice(0, 40);
-    const decisions = requirements.map((item) => this.decide(item, evidence));
+    const decisions = requirements.map((item) => this.decide(item, competencies, evidence));
     const profileScore = this.profileScore(decisions);
     const criteria = this.record(privateData.criteria);
     const criteriaScore = this.criteriaScore(criteria, `${role}\n${offer}`);
@@ -51,7 +75,9 @@ export class CvAgentDeterministicMatchService {
     };
   }
 
-  private decide(requirement: string, evidence: string[]): CvAgentCompetencyDecision {
+  private decide(requirement: string, competencies: Record<string, JsonRecord>, evidence: string[]): CvAgentCompetencyDecision {
+    const profileDecision = this.profileDecision(requirement, competencies);
+    if (profileDecision) return profileDecision;
     const expected = this.normalize(requirement);
     const expectedTokens = this.tokens(requirement);
     const direct = evidence.filter((item) => {
@@ -63,6 +89,47 @@ export class CvAgentDeterministicMatchService {
       .filter((item) => item.score >= 0.5).sort((a, b) => b.score - a.score);
     if (related.length) return { requirement, decision: 'partial', confidence: Math.min(0.9, related[0].score), summary: 'Compétence transférable ou partielle.', evidence: this.short(related.map((item) => item.value)) };
     return { requirement, decision: 'no_evidence', confidence: 0, summary: 'Aucune preuve dans la connaissance privée.', evidence: [] };
+  }
+
+  private profileDecision(requirement: string, competencies: Record<string, JsonRecord>): CvAgentCompetencyDecision | null {
+    const req = this.normalize(requirement);
+    const equivalentKeys = REQUIREMENT_EQUIVALENTS[req] || [];
+    const equivalentMatches = equivalentKeys
+      .map((key) => competencies[key] ? this.decisionFromCompetency(requirement, key, competencies[key]) : null)
+      .filter((item): item is CvAgentCompetencyDecision => Boolean(item));
+    if (equivalentMatches.length) {
+      const yesMatches = equivalentMatches.filter((item) => item.decision === 'yes');
+      if (yesMatches.length) {
+        const best = yesMatches.sort((left, right) => right.confidence - left.confidence)[0];
+        return { ...best, evidence: this.unique(yesMatches.flatMap((item) => item.evidence)) };
+      }
+      return equivalentMatches.sort((left, right) => right.confidence - left.confidence)[0];
+    }
+
+    let best: { score: number; key: string; competency: JsonRecord } | null = null;
+    for (const [key, competency] of Object.entries(competencies)) {
+      const terms = this.competencyTerms(key, competency);
+      const score = Math.max(...terms.map((term) => req.includes(term) || term.includes(req) ? term.length : 0), 0);
+      if (score && (!best || score > best.score)) best = { score, key, competency };
+    }
+    return best ? this.decisionFromCompetency(requirement, best.key, best.competency) : null;
+  }
+
+  private decisionFromCompetency(requirement: string, key: string, competency: JsonRecord): CvAgentCompetencyDecision {
+    const knowledgeStatus = this.normalize(String(competency.knowledge_status || ''));
+    let decision = this.normalize(String(competency.match_policy || 'no_evidence'));
+    if (knowledgeStatus === 'confirmed_by_user' || knowledgeStatus === 'confirmed_by_experience') decision = 'yes';
+    else if (knowledgeStatus === 'unknown') decision = 'no_evidence';
+    else if (knowledgeStatus === 'contradictory') decision = 'contradictory';
+    else if (knowledgeStatus === 'rejected') decision = 'rejected';
+    if (!VALID_DECISIONS.has(decision)) decision = 'no_evidence';
+    return {
+      requirement,
+      decision: decision as CvAgentCompetencyDecision['decision'],
+      confidence: Math.max(0, Math.min(1, this.number(competency.confidence, 0.5))),
+      summary: this.asString(competency.summary) || `Décision issue du profil de compétence ${key}.`,
+      evidence: this.short(this.strings(competency.evidence))
+    };
   }
 
   private profileScore(items: CvAgentCompetencyDecision[]): number {
@@ -90,6 +157,24 @@ export class CvAgentDeterministicMatchService {
   }
 
   private record(value: unknown): JsonRecord { return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : {}; }
+  private competencies(privateData: JsonRecord): Record<string, JsonRecord> {
+    const profile = this.record(privateData.profile);
+    const importedProfile = this.record(profile.importedProfile);
+    const candidates = [importedProfile.competencies, profile.competencies];
+    for (const value of candidates) {
+      const record = this.record(value);
+      if (Object.keys(record).length) return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, this.record(item)]));
+    }
+    return {};
+  }
+  private competencyTerms(key: string, competency: JsonRecord): string[] {
+    return this.unique([
+      key,
+      key.replace(/_/g, ' '),
+      ...this.strings(competency.aliases),
+      ...this.strings(competency.contexts)
+    ].map((item) => this.normalize(item)).filter(Boolean));
+  }
   private publicPart(profile: JsonRecord): JsonRecord { const { privateKnowledge: _, ...value } = profile; return value; }
   private normalize(value: string): string { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
   private tokens(value: string): Set<string> { return new Set((this.normalize(value).match(/[a-z0-9+#.-]{2,}/g) || []).filter((item) => !['avec', 'dans', 'pour', 'des', 'les', 'une', 'the', 'and'].includes(item))); }
@@ -98,4 +183,5 @@ export class CvAgentDeterministicMatchService {
   private short(values: string[]): string[] { return this.unique(values).sort((a, b) => a.length - b.length).slice(0, 3).map((item) => item.slice(0, 320)); }
   private unique(values: string[]): string[] { return [...new Set(values.map((item) => item.trim()).filter(Boolean))]; }
   private number(value: unknown, fallback: number): number { return typeof value === 'number' && Number.isFinite(value) ? value : fallback; }
+  private asString(value: unknown): string { return typeof value === 'string' ? value.trim() : ''; }
 }
