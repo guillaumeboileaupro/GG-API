@@ -25,7 +25,19 @@ ENV NODE_ENV=production
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends bash docker.io docker-compose iproute2 procps \
+  && apt-get install -y --no-install-recommends \
+    bash \
+    docker.io \
+    docker-compose \
+    iproute2 \
+    procps \
+    latexmk \
+    texlive-fonts-extra \
+    texlive-fonts-recommended \
+    texlive-lang-french \
+    texlive-latex-base \
+    texlive-latex-extra \
+    texlive-pictures \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /workspace/personal-cloud-shared/package.json /workspace/personal-cloud-shared/package.json
