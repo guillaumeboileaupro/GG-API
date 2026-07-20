@@ -2,7 +2,6 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { CvService } from '../cv/cv.service';
 import { UsersService } from '../users/users.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
-import { CvAgentRepositoryImportService } from './cv-agent-repository-import.service';
 import { GUILLAUME_PRIVATE_CRITERIA } from './guillaume-private-criteria';
 import { GUILLAUME_PRIVATE_MEMORY } from './guillaume-private-memory';
 import { GUILLAUME_PRIVATE_PROFILE, PRIVATE_PROFILE_VERSION } from './guillaume-private-profile';
@@ -18,8 +17,7 @@ export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
   constructor(
     private readonly usersService: UsersService,
     private readonly cvService: CvService,
-    private readonly knowledgeService: CvAgentKnowledgeService,
-    private readonly repositoryImport: CvAgentRepositoryImportService
+    private readonly knowledgeService: CvAgentKnowledgeService
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -65,6 +63,13 @@ export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
     };
 
     await this.cvService.saveHelperProfile(ownerId, mergedProfile);
+    const existingKnowledge = await this.knowledgeService.get(ownerId);
+    const existingMemory = this.record(existingKnowledge?.memory);
+    if (existingKnowledge?.version?.startsWith('local-archive:') || Object.keys(this.record(existingMemory.importedArchive)).length) {
+      this.logger.log('Private CV knowledge already comes from a local archive; bootstrap seed skipped.');
+      return;
+    }
+
     await this.knowledgeService.upsert(ownerId, {
       version: PRIVATE_PROFILE_VERSION,
       profile: mergedProfile as unknown as Record<string, unknown>,
@@ -73,17 +78,6 @@ export class CvAgentPrivateProfileBootstrap implements OnModuleInit {
       workflow: GUILLAUME_PRIVATE_WORKFLOW,
       historicalReferences: GUILLAUME_HISTORICAL_REFERENCE_RULES
     });
-
-    if (String(process.env.CV_AGENT_SYNC_SOURCE_ON_START || 'false').toLowerCase() === 'true') {
-      try {
-        const status = await this.repositoryImport.syncForUser(ownerId);
-        this.logger.log(`CV repository synchronized: ${status.total} text sources.`);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.error(`CV repository synchronization failed: ${message}`);
-      }
-    }
-
     this.logger.log(`Private CV knowledge ${PRIVATE_PROFILE_VERSION} seeded for the configured owner only.`);
   }
 

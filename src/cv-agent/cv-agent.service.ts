@@ -42,16 +42,14 @@ export class CvAgentService {
   models() { return this.generator.models(); }
 
   async sourceStatus(userId: string) {
+    const knowledgeService = this.knowledgeService as (CvAgentKnowledgeService & { summary?: (userId: string) => Promise<Record<string, number | string>> }) | undefined;
     const [sources, knowledge] = await Promise.all([
       this.sourceService?.status(userId) ?? Promise.resolve(this.emptySourceStatus()),
-      this.knowledgeService?.summary(userId) ?? Promise.resolve({ version: '', facts: 0, competencies: 0, historicalReferences: 0 })
+      typeof knowledgeService?.summary === 'function'
+        ? knowledgeService.summary(userId)
+        : Promise.resolve({ version: '', facts: 0, competencies: 0, historicalReferences: 0 })
     ]);
     return { ...sources, knowledge };
-  }
-
-  syncSources(userId: string) {
-    void userId;
-    throw new BadRequestException('cv_agent_source_remote_sync_disabled');
   }
 
   async list(userId: string) {

@@ -16,7 +16,6 @@ import { CvAgentMemoryLearningService } from './cv-agent-memory-learning.service
 import { CvAgentPrivateProfileBootstrap } from './cv-agent-private-profile.bootstrap';
 import { CvAgentProviderService } from './cv-agent-provider.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
-import { CvAgentRepositoryImportService } from './cv-agent-repository-import.service';
 import { CvAgentService } from './cv-agent.service';
 import { CvAgentSourceService } from './cv-agent-source.service';
 import { CvAgentKnowledge, CvAgentKnowledgeSchema } from './schemas/cv-agent-knowledge.schema';
@@ -47,7 +46,6 @@ const mongoModels = MongooseModule.forFeature([
     CvAgentEditorialGuardService,
     CvAgentKnowledgeService,
     CvAgentSourceService,
-    CvAgentRepositoryImportService,
     CvAgentPrivateProfileBootstrap,
     AdminOnlyGuard
   ]

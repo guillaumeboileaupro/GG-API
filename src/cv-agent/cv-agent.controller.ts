@@ -22,7 +22,6 @@ export class CvAgentController {
 
   @Get('models') models() { return this.cvAgentService.models(); }
   @Get('sources/status') sourceStatus(@CurrentUser() user: { userId: string }) { return this.cvAgentService.sourceStatus(user.userId); }
-  @Post('sources/sync') syncSources(@CurrentUser() user: { userId: string }) { return this.cvAgentService.syncSources(user.userId); }
 
   @Post('sources/import-zip')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 250 * 1024 * 1024, files: 1 } }))

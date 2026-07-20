@@ -192,7 +192,7 @@ ${this.escape(fullName)}
       company: this.asString(item.company),
       role: this.asString(item.role),
       startDate: this.asString(item.startDate),
-      endDate: item.endDate === null ? null : this.asString(item.endDate) || null,
+      endDate: item.endDate === null ? null : this.asString(item.endDate),
       location: this.asString(item.location)
     })).filter((item) => item.company || item.role);
   }
@@ -212,7 +212,7 @@ ${this.escape(fullName)}
   }
 
   private dateRank(value: string | null): number {
-    if (!value) return 9999;
+    if (!value) return 0;
     const year = /\d{4}/.exec(value)?.[0];
     return year ? Number(year) : 0;
   }

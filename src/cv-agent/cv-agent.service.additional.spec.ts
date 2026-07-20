@@ -76,24 +76,21 @@ describe('CvAgentService additional coverage', () => {
       repository: '',
       branch: '',
       commitSha: '',
-      importedAt: ''
+      importedAt: '',
+      knowledge: { version: '', facts: 0, competencies: 0, historicalReferences: 0 }
     });
   });
 
-  it('delegates source status and rejects remote repository synchronization', async () => {
+  it('delegates source status to the local source service', async () => {
     const status = { total: 2, counts: { profile: 1 }, repository: 'Resume_guillaume_boileau_phd.zip', branch: 'local' };
     const sourceService = { status: jest.fn().mockResolvedValue(status) };
     const { service } = buildService({ sourceService });
 
-    await expect(service.sourceStatus(userId)).resolves.toEqual(status);
-    expect(() => service.syncSources(userId)).toThrow(BadRequestException);
+    await expect(service.sourceStatus(userId)).resolves.toEqual({
+      ...status,
+      knowledge: { version: '', facts: 0, competencies: 0, historicalReferences: 0 }
+    });
     expect(sourceService.status).toHaveBeenCalledWith(userId);
-  });
-
-  it('rejects synchronization because remote source sync is disabled', () => {
-    const { service } = buildService();
-
-    expect(() => service.syncSources(userId)).toThrow(BadRequestException);
   });
 
   it('downloads stored CV and letter TeX sources', async () => {

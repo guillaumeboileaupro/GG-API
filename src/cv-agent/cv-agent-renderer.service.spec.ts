@@ -107,6 +107,36 @@ describe('CvAgentRendererService', () => {
     expect(tex.indexOf('Noise model')).toBeLessThan(tex.indexOf('CATpyLISA'));
   });
 
+  it('does not rank an undated experience as ongoing', () => {
+    const custom = {
+      ...profile,
+      experience: [
+        { company: 'Undated', role: 'Ancien rôle', startDate: '', endDate: '', location: '' },
+        { company: 'Current', role: 'Rôle actuel', startDate: '2024', endDate: null, location: 'Toulouse' },
+        { company: 'Past', role: 'Rôle passé', startDate: '2020', endDate: '2022', location: 'Nice' }
+      ]
+    };
+    const customDraft = {
+      ...draft,
+      cv: {
+        ...draft.cv,
+        experiences: [
+          { ...draft.cv.experiences[0], sourceId: 'experience-1', context: 'Sans date', objective: 'Objectif', bullets: ['A', 'B', 'C', 'D'] },
+          { ...draft.cv.experiences[0], sourceId: 'experience-2', context: 'En cours', objective: 'Objectif', bullets: ['A', 'B', 'C', 'D'] },
+          { ...draft.cv.experiences[0], sourceId: 'experience-3', context: 'Passé', objective: 'Objectif', bullets: ['A', 'B', 'C', 'D'] }
+        ],
+        projects: [
+          { ...draft.cv.projects[0], sourceId: 'experience-1' },
+          { ...draft.cv.projects[1], sourceId: 'experience-2' }
+        ]
+      }
+    };
+    const tex = service.renderCv(custom, customDraft);
+
+    expect(tex.indexOf('Rôle actuel')).toBeLessThan(tex.indexOf('Rôle passé'));
+    expect(tex.indexOf('Rôle passé')).toBeLessThan(tex.indexOf('Ancien rôle'));
+  });
+
   it('renders an English letter and handles missing contact fields', () => {
     const tex = service.renderLetter({ identity: { fullName: '', links: {} } }, 'Company', 'Role', 'Body', 'en');
     expect(tex).toContain('Guillaume Boileau');

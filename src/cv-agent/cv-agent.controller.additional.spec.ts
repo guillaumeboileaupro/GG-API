@@ -7,26 +7,22 @@ describe('CvAgentController additional coverage', () => {
   const user = { userId: '507f1f77bcf86cd799439011' };
   const service = {
     sourceStatus: jest.fn(),
-    syncSources: jest.fn(),
     downloadTex: jest.fn()
   };
   const legacyMemory = { import: jest.fn() };
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('delegates source status and synchronization routes', async () => {
+  it('delegates source status route', async () => {
     const status = { total: 3, counts: { profile: 1 } };
     service.sourceStatus.mockResolvedValue(status);
-    service.syncSources.mockResolvedValue(status);
     const controller = new CvAgentController(
       service as unknown as CvAgentService,
       legacyMemory as unknown as CvAgentLegacyMemoryImportService
     );
 
     await expect(controller.sourceStatus(user)).resolves.toEqual(status);
-    await expect(controller.syncSources(user)).resolves.toEqual(status);
     expect(service.sourceStatus).toHaveBeenCalledWith(user.userId);
-    expect(service.syncSources).toHaveBeenCalledWith(user.userId);
   });
 
   it('rejects memory import when the optional importer is unavailable', () => {
