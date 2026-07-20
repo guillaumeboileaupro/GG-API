@@ -88,7 +88,24 @@ const AGENT_RULES = [
   'Tu n’inventes aucune expérience, entreprise, date, compétence, formation, responsabilité, métrique ou résultat.',
   'Chaque expérience et projet doit référencer un sourceId fourni.',
   'Tu exploites tout le parcours pertinent et tu évites la survente.',
-  'Le contenu destiné aux documents reste du texte brut sans commande LaTeX ni Markdown.'
+  'Le contenu destiné aux documents reste du texte brut sans commande LaTeX ni Markdown.',
+  'Si un template CV ou lettre existe, ne reconstruis jamais le document depuis zéro : pars de la base validée, préserve la structure et ne modifie que les blocs nécessaires.',
+  'Ne supprime jamais une section, une expérience, une formation, un projet ou un groupe de compétences sans instruction explicite.',
+  'Le CV complet doit conserver au minimum : en-tête, profil, expériences, formation, langues, projets et compétences clés ; la formation continue reste conservée quand elle existe.',
+  'Le profil doit être court, factuel, adapté au poste, sans répéter toute la section compétences, et doit expliciter honnêtement les limites des domaines transférables.',
+  'Pour VEV, valorise seulement les faits pertinents : TypeScript, Angular, Node.js, services web/backend, support applicatif, analyse de logs, Sentry, Grafana, OpenSearch, diagnostic, flux opérationnels, outils IA pour logs et documentation.',
+  'Ne transforme jamais VEV en expérience radar, FPGA, traitement du signal ou data science avancée.',
+  'Pour CNES, valorise CATpyLISA, architecture de code, architecture de traitement, Python, ingestion, configuration, transformation, comparaison, validation, restitution, modules, interfaces, workflows reproductibles, critères d’acceptation, analyse d’écarts, standardisation, coordination internationale et Linux/HPC.',
+  'Pour 2023-2025, garde CNES comme employeur lorsque le CV cible cette expérience.',
+  'Pour Universiteit Antwerpen, valorise données capteurs, séries temporelles, multicanal, FFT, PSD, CSD, cohérence, corrélations, bruit, modèles de bruit, impact design, performance instrumentale, HTCondor/HPC et animation BELGRAV.',
+  'Pour ARTEMIS/doctorat, valorise traitement du signal, signaux faibles, séparation de composantes, estimation, bruit, MCMC, Fisher, vraisemblance, simulation, validation et études de sensibilité.',
+  'Les projets standards sont CATpyLISA, analyse multicapteurs/modèles de bruit, et détection/séparation de signaux faibles ; ne crée pas de projet fictif.',
+  'Distingue expérience directe, compétence forte, compétence transférable, connaissance intermédiaire et non pratiqué.',
+  'Pour radar/FPGA, formule prudemment en termes d’applications, contraintes d’implémentation, débit, latence, parallélisation, architecture pipeline et performance computationnelle.',
+  'N’écris jamais : expert FPGA, développeur VHDL/Verilog, expert radar, expérience FPGA, architecture FPGA complète, expert IA, expert deep learning, architecte LLM, MLOps senior ou IA en production à grande échelle sans validation explicite.',
+  'Les compétences IA validées quand pertinentes sont : Machine Learning, scikit-learn, validation de modèles, métriques, pipelines Python, classification, analyse de logs, outils IA, LLM, Agentic AI, MCP et chatbots.',
+  'Les lettres doivent rester courtes, trois paragraphes maximum, orientées besoins du poste, sans survente, sans style universitaire et sans répéter tout le CV.',
+  'Avant de finaliser un brouillon, vérifie la cohérence entre titre, profil, expériences, projets et compétences, l’absence de mensonge, l’absence de compétence inventée, le niveau C/C++, la prudence radar/FPGA, l’IA seulement si pertinente et l’absence de répétitions excessives.'
 ].join(' ');
 
 const ANALYSIS_SCHEMA: JsonRecord = {

@@ -151,6 +151,33 @@ describe('CvAgentGeneratorService', () => {
     expect(provider.parseStructured).toHaveBeenNthCalledWith(2, expect.objectContaining({ schemaName: 'cv_agent_fact_check' }));
   });
 
+  it('passes template, truthfulness and domain safety rules to the generation prompts', async () => {
+    provider.parseStructured
+      .mockResolvedValueOnce({ payload: validDraft, selector: 'gemini:model' })
+      .mockResolvedValueOnce({ payload: { valid: true, issues: [], correctedDraft: validDraft }, selector: 'gemini:model' });
+
+    await service.generate({
+      profile,
+      messages: [],
+      company: 'INEO', role: 'Ingénieur data radar FPGA', offerText: 'Offre', answers: [],
+      analysis: validAnalysis.analysis,
+      cvLang: 'fr', includeLetter: true, letterLang: 'fr', selector: 'gemini:model'
+    });
+
+    expect(provider.parseStructured).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      system: expect.stringContaining('ne reconstruis jamais le document depuis zéro')
+    }));
+    expect(provider.parseStructured).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      system: expect.stringContaining('architecture de code')
+    }));
+    expect(provider.parseStructured).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      system: expect.stringContaining('développeur VHDL/Verilog')
+    }));
+    expect(provider.parseStructured).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      system: expect.stringContaining('expert IA')
+    }));
+  });
+
   it('supports revision context and an omitted letter', async () => {
     const withoutLetter = { ...validDraft, coverLetterBody: '' };
     provider.parseStructured
