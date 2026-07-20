@@ -140,7 +140,7 @@ describe('CvAgentService legacy fallbacks', () => {
       cvService as unknown as CvService,
       generator as unknown as CvAgentGeneratorService,
       renderer as unknown as CvAgentRendererService,
-      { compile: jest.fn() } as unknown as CvAgentLatexService
+      { compile: jest.fn().mockResolvedValue(Buffer.from('pdf')) } as unknown as CvAgentLatexService
     );
   });
 

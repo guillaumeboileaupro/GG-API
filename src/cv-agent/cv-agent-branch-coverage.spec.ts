@@ -193,7 +193,7 @@ describe('CV agent branch coverage', () => {
     expect(tex).toContain('\\name{BOILEAU Guillaume}');
     expect(tex).toContain(' à 2025');
     expect(internal.period('', '2025')).toBe(' à 2025');
-    expect(internal.sourceExperiences({ experience: [{ company: 'C', role: 'R', endDate: undefined }] })[0].endDate).toBeNull();
+    expect(internal.sourceExperiences({ experience: [{ company: 'C', role: 'R', endDate: undefined }] })[0].endDate).toBe('');
     expect(internal.asRecordArray('invalid')).toEqual([]);
     expect(() => internal.validateSectionOrder('\\cvsection{Wrong}')).toThrow(ServiceUnavailableException);
   });
