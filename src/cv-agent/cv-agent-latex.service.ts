@@ -11,7 +11,7 @@ const MAX_PDF_BYTES = 15 * 1024 * 1024;
 const FORBIDDEN_TEX = /\\(?:write18|input|include|includeonly|openin|openout|read|write|catcode|csname|directlua|special|immediate|bibliography|addbibresource)\b/i;
 
 export type CvAgentDocumentKind = 'cv' | 'letter';
-export type CvAgentLatexSupportFile = { path: string; content: string };
+export type CvAgentLatexSupportFile = { path: string; content: string; encoding?: 'utf8' | 'base64' };
 
 @Injectable()
 export class CvAgentLatexService {
@@ -23,7 +23,8 @@ export class CvAgentLatexService {
 
     try {
       for (const file of this.safeSupportFiles(supportFiles)) {
-        await writeFile(join(directory, file.name), file.content, 'utf8');
+        const data = file.encoding === 'base64' ? Buffer.from(file.content, 'base64') : Buffer.from(file.content, 'utf8');
+        await writeFile(join(directory, file.name), data);
       }
       await writeFile(texPath, tex, 'utf8');
       await execFileAsync(
@@ -88,21 +89,23 @@ export class CvAgentLatexService {
     this.safeSupportFiles(supportFiles);
   }
 
-  private safeSupportFiles(files: CvAgentLatexSupportFile[]): Array<{ name: string; content: string }> {
-    const selected = new Map<string, string>();
+  private safeSupportFiles(files: CvAgentLatexSupportFile[]): Array<{ name: string; content: string; encoding: 'utf8' | 'base64' }> {
+    const selected = new Map<string, { content: string; encoding: 'utf8' | 'base64' }>();
     let totalBytes = 0;
     for (const file of files.slice(0, 25)) {
       const name = basename(String(file.path || '').replace(/\\/g, '/'));
-      if (!/^[A-Za-z0-9_. -]+\.(cls|tex|bib|bst)$/i.test(name)) {
+      if (!/^[A-Za-z0-9_. -]+\.(cls|tex|bib|bst|png|jpe?g|webp)$/i.test(name)) {
         throw new BadRequestException('cv_agent_latex_support_file_invalid');
       }
       const content = String(file.content || '');
-      totalBytes += Buffer.byteLength(content, 'utf8');
-      if (!content || totalBytes > 2_000_000) {
+      const encoding = file.encoding === 'base64' ? 'base64' : 'utf8';
+      const bytes = encoding === 'base64' ? Buffer.byteLength(Buffer.from(content, 'base64')) : Buffer.byteLength(content, 'utf8');
+      totalBytes += bytes;
+      if (!content || totalBytes > 3_000_000) {
         throw new BadRequestException('cv_agent_latex_support_file_invalid');
       }
-      if (!selected.has(name)) selected.set(name, content);
+      if (!selected.has(name)) selected.set(name, { content, encoding });
     }
-    return [...selected.entries()].map(([name, content]) => ({ name, content }));
+    return [...selected.entries()].map(([name, file]) => ({ name, ...file }));
   }
 }

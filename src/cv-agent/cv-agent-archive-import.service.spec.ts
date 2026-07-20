@@ -74,12 +74,13 @@ describe('CvAgentArchiveImportService', () => {
       'Resume_guillaume_boileau_phd(2)/applications/demo/CV_demo.tex': Buffer.from('\\documentclass{altacv}'),
       'Resume_guillaume_boileau_phd(2)/templates/cv/altacv.cls': Buffer.from('\\NeedsTeXFormat{LaTeX2e}'),
       'Resume_guillaume_boileau_phd(2)/templates/cv/sample.bst': Buffer.from('ENTRY { author } {} {}'),
+      'Resume_guillaume_boileau_phd(2)/moi.jpeg': Buffer.from([255, 216, 255, 217]),
       'Resume_guillaume_boileau_phd(2)/.git/config': Buffer.from('private'),
       'Resume_guillaume_boileau_phd(2)/.venv/lib/site.py': Buffer.from('cache'),
       'Resume_guillaume_boileau_phd(2)/main.pdf': Buffer.from('%PDF')
     }).importZip(userId, file());
 
-    expect(result.imported).toBe(5);
+    expect(result.imported).toBe(6);
     expect(result.facts).toBe(1);
     expect(result.skippedReasons).toEqual({ git_metadata: 1, cache_or_dependency: 1, binary_or_deferred: 1 });
     expect(sourceService.replaceSnapshot).toHaveBeenCalledWith(userId, [
@@ -91,7 +92,13 @@ describe('CvAgentArchiveImportService', () => {
         metadata: expect.objectContaining({ textSize: expect.any(Number), tokenCount: expect.any(Number) })
       }),
       expect.objectContaining({ kind: 'template', path: 'templates/cv/altacv.cls' }),
-      expect.objectContaining({ kind: 'template', path: 'templates/cv/sample.bst' })
+      expect.objectContaining({ kind: 'template', path: 'templates/cv/sample.bst' }),
+      expect.objectContaining({
+        kind: 'template',
+        path: 'moi.jpeg',
+        content: Buffer.from([255, 216, 255, 217]).toString('base64'),
+        metadata: expect.objectContaining({ encoding: 'base64' })
+      })
     ]);
     expect(knowledgeService.upsert).toHaveBeenCalledWith(userId, expect.objectContaining({
       version: expect.stringMatching(/^local-archive:/),

@@ -82,6 +82,56 @@ describe('CvAgentRendererService', () => {
     expect(tex).not.toMatch(/%%[A-Z_]+%%/);
   });
 
+  it('uses an imported AltaCV source template as the main document', () => {
+    const sourceTemplate = String.raw`\documentclass[8pt,a4paper,ragged2e,withhyper]{../_shared/altacv}
+% historical source marker
+\input{../_shared/pubs-num.tex}
+\addbibresource{../_shared/sample.bib}
+\begin{document}
+\name{Old Name}
+\tagline{Old Tagline}
+\photoL{2.8cm}{../_shared/moi}
+\personalinfo{%
+  \email{old@example.test}
+}
+\makecvheader
+\columnratio{0.64}
+\begin{paracol}{2}
+\cvsection{Experience}
+OLD EXPERIENCE
+\cvsection{Strengths}
+OLD SKILLS
+\switchcolumn
+\cvsection{Summary and Strengths}
+OLD PROFILE
+\cvsection{Languages}
+OLD LANGUAGES
+\cvsection{Education And Formation }
+OLD EDUCATION
+\end{paracol}
+\end{document}`;
+
+    const tex = service.renderCv(profile, draft, sourceTemplate);
+
+    expect(tex).toContain('% historical source marker');
+    expect(tex).toContain('\\documentclass[8pt,a4paper,ragged2e,withhyper]{altacv}');
+    expect(tex).toContain('\\photoL{2.8cm}{moi}');
+    expect(tex).toContain('\\name{Guillaume \\& Boileau}');
+    expect(tex).toContain('\\cvsection{Target Role Fit}');
+    expect(tex).toContain('\\cvsection{Compétences clés}');
+    expect(tex).not.toContain('OLD EXPERIENCE');
+    expect(tex).not.toContain('\\input{');
+    expect(tex).not.toContain('\\addbibresource{');
+  });
+
+  it('adds a safe profile photo only when the asset path is local', () => {
+    const tex = service.renderCv({ ...profile, identity: { ...profile.identity, photoUrl: 'moi.jpeg' } }, draft);
+    const remote = service.renderCv({ ...profile, identity: { ...profile.identity, photoUrl: 'https://example.test/moi.jpeg' } }, draft);
+
+    expect(tex).toContain('\\photoL{2.8cm}{moi}');
+    expect(remote).not.toContain('\\photoL');
+  });
+
   it('renders a deterministic letter without accepting model LaTeX', () => {
     const tex = service.renderLetter(profile, 'Example & Co', 'Engineer_1', draft.coverLetterBody, 'fr');
     expect(tex).toContain('\\documentclass[10pt,a4paper,ragged2e,withhyper]{altacv}');

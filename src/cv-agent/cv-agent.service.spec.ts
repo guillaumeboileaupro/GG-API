@@ -270,6 +270,33 @@ describe('CvAgentService', () => {
     }));
   });
 
+  it('passes the imported AltaCV main template to the renderer during generation', async () => {
+    const supportFiles = [
+      { path: 'sample.tex', content: '\\documentclass{altacv}\\begin{document}\\end{document}' },
+      { path: 'altacv.cls', content: 'class content' },
+      { path: 'moi.jpeg', content: 'abcd', encoding: 'base64' as const }
+    ];
+    service = new CvAgentService(
+      applications as unknown as Model<CvApplicationDocument>,
+      sessions as unknown as Model<CvAgentSessionDocument>,
+      cvService as unknown as CvService,
+      generator as unknown as CvAgentGeneratorService,
+      renderer as unknown as CvAgentRendererService,
+      latex as unknown as CvAgentLatexService,
+      undefined,
+      {
+        status: jest.fn().mockResolvedValue({ total: 3, counts: { template: 3 } }),
+        promptSources: jest.fn().mockResolvedValue([]),
+        latexSupportFiles: jest.fn().mockResolvedValue(supportFiles)
+      } as never
+    );
+
+    await service.generate(userId, applicationId, {});
+
+    expect(renderer.renderCv).toHaveBeenCalledWith(expect.any(Object), draft, supportFiles[0].content);
+    expect(latex.compile).toHaveBeenCalledWith('\\documentclass{altacv}\\begin{document}CV\\end{document}', 'cv', supportFiles);
+  });
+
   it('rejects generation when the historical CV corpus cannot provide enough references', async () => {
     service = new CvAgentService(
       applications as unknown as Model<CvApplicationDocument>,

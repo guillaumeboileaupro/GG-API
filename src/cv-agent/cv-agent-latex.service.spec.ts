@@ -39,7 +39,7 @@ describe('CvAgentLatexService', () => {
   it('compiles AltaCV with shell escape disabled and removes temporary files', async () => {
     const service = new CvAgentLatexService();
     await expect(service.compile(cvTex, 'cv', [{ path: 'templates/cv/altacv.cls', content: 'class' }])).resolves.toEqual(Buffer.from('%PDF'));
-    expect(mockedWriteFile).toHaveBeenCalledWith('/tmp/gg-cv-agent-test/altacv.cls', 'class', 'utf8');
+    expect(mockedWriteFile).toHaveBeenCalledWith('/tmp/gg-cv-agent-test/altacv.cls', Buffer.from('class', 'utf8'));
     expect(mockedWriteFile).toHaveBeenCalledWith('/tmp/gg-cv-agent-test/document.tex', cvTex, 'utf8');
     expect(mockedExecFile).toHaveBeenCalledWith(
       'latexmk',
@@ -56,6 +56,14 @@ describe('CvAgentLatexService', () => {
 
   it('compiles a valid deterministic letter', async () => {
     await expect(new CvAgentLatexService().compile(letterTex, 'letter')).resolves.toEqual(Buffer.from('%PDF'));
+  });
+
+  it('writes imported template images as binary support files', async () => {
+    await expect(new CvAgentLatexService().compile(cvTex, 'cv', [
+      { path: 'moi.jpeg', content: Buffer.from([255, 216, 255, 217]).toString('base64'), encoding: 'base64' }
+    ])).resolves.toEqual(Buffer.from('%PDF'));
+
+    expect(mockedWriteFile).toHaveBeenCalledWith('/tmp/gg-cv-agent-test/moi.jpeg', Buffer.from([255, 216, 255, 217]));
   });
 
   it.each([

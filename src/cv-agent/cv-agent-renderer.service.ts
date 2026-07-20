@@ -48,6 +48,7 @@ const CV_TEMPLATE = String.raw`\documentclass[8pt,a4paper,ragged2e,withhyper]{al
 \begin{document}
 \name{%%NAME%%}
 \tagline{%%TAGLINE%%}
+%%PHOTO%%
 \personalinfo{%%PERSONAL_INFO%%}
 \makecvheader
 \vspace{-0.3cm}
@@ -77,7 +78,7 @@ const CV_TEMPLATE = String.raw`\documentclass[8pt,a4paper,ragged2e,withhyper]{al
 
 @Injectable()
 export class CvAgentRendererService {
-  renderCv(profile: JsonRecord, draft: CvAgentDraft): string {
+  renderCv(profile: JsonRecord, draft: CvAgentDraft, sourceTemplate?: string): string {
     const identity = this.asRecord(profile.identity);
     const sources = this.sourceExperiences(profile);
     const sourceIndex = new Map(sources.map((source) => [source.sourceId, source]));
@@ -86,6 +87,7 @@ export class CvAgentRendererService {
     const replacements: Record<string, string> = {
       NAME: this.escape(this.asString(identity.fullName) || 'BOILEAU Guillaume'),
       TAGLINE: this.escape(draft.cv.tagline),
+      PHOTO: this.photo(identity),
       PERSONAL_INFO: this.personalInfo(identity),
       EXPERIENCE: orderedExperiences.map((item) => {
         const source = sourceIndex.get(item.sourceId);
@@ -124,10 +126,9 @@ export class CvAgentRendererService {
       ].join('\n')).join('\n\n\\divider\\smallskip\n\\vspace{-.3cm}\n\n')
     };
 
-    let output = CV_TEMPLATE;
-    for (const [key, value] of Object.entries(replacements)) {
-      output = output.replace(`%%${key}%%`, value);
-    }
+    let output = sourceTemplate?.trim()
+      ? this.renderFromSourceTemplate(sourceTemplate, replacements)
+      : this.replacePlaceholders(CV_TEMPLATE, replacements);
     if (/%%[A-Z_]+%%/.test(output)) throw new ServiceUnavailableException('cv_agent_template_incomplete');
     this.validateSectionOrder(output);
     return `${output.trim()}\n`;
@@ -227,6 +228,133 @@ ${this.escape(fullName)}
       this.asString(links.github) ? `\\github{${this.escapeHandle(this.asString(links.github))}}` : ''
     ].filter(Boolean);
     return items.join('\n  ');
+  }
+
+  private photo(identity: JsonRecord): string {
+    const path = [identity.photoPath, identity.photoUrl, identity.photo]
+      .map((value) => this.safeAssetPath(this.asString(value)))
+      .find(Boolean);
+    return path ? `\\photoL{2.8cm}{${path}}` : '';
+  }
+
+  private renderFromSourceTemplate(template: string, replacements: Record<string, string>): string {
+    let output = this.sanitizeSourceTemplate(template);
+    output = this.replaceCommandBlock(output, 'name', replacements.NAME);
+    output = this.replaceCommandBlock(output, 'tagline', replacements.TAGLINE);
+    output = this.replaceCommandBlock(output, 'personalinfo', `%\n  ${replacements.PERSONAL_INFO}\n`);
+    output = this.applyPhoto(output, replacements.PHOTO);
+    output = this.replaceSection(output, 'Experience', replacements.EXPERIENCE);
+    output = this.replaceSection(output, 'Profile', replacements.PROFILE);
+    output = this.replaceSection(output, 'Summary and Strengths', replacements.PROFILE);
+    output = this.ensureSectionAfter(output, 'Profile', 'Target Role Fit', replacements.TARGET_FIT);
+    output = this.replaceSection(output, 'Languages', replacements.LANGUAGES);
+    output = this.replaceSection(output, 'Education', replacements.EDUCATION);
+    output = this.replaceSection(output, 'Education And Formation ', replacements.EDUCATION);
+    output = this.replaceSection(output, 'Professional Training', replacements.TRAINING);
+    output = this.ensureSectionAfter(output, 'Education', 'Professional Training', replacements.TRAINING);
+    output = this.replaceSection(output, 'Projects', replacements.PROJECTS);
+    output = this.replaceSection(output, 'Strengths', replacements.SKILLS);
+    output = this.replaceSection(output, 'Compétences clés', replacements.SKILLS);
+    return this.canonicalizeSections(output, replacements);
+  }
+
+  private replacePlaceholders(template: string, replacements: Record<string, string>): string {
+    let output = template;
+    for (const [key, value] of Object.entries(replacements)) {
+      output = output.replace(`%%${key}%%`, value);
+    }
+    return output;
+  }
+
+  private sanitizeSourceTemplate(template: string): string {
+    return template
+      .replace(/\\documentclass(?:\[[^\]]*])?\{[^{}]*altacv[^{}]*}/i, '\\documentclass[8pt,a4paper,ragged2e,withhyper]{altacv}')
+      .replace(/^\s*\\(?:input|addbibresource|bibliography)\{[^{}]+}\s*$/gmi, '')
+      .replace(/\\photo([LR])\{([^{}]+)}\{([^{}]+)}/g, (_match, side: string, size: string, path: string) => {
+        const asset = this.safeAssetPath(path);
+        return asset ? `\\photo${side}{${size}}{${asset}}` : '';
+      });
+  }
+
+  private replaceCommandBlock(tex: string, command: string, content: string): string {
+    const start = tex.indexOf(`\\${command}{`);
+    if (start < 0) return tex.replace('\\begin{document}', `\\begin{document}\n\\${command}{${content}}`);
+    const open = tex.indexOf('{', start);
+    const end = this.matchingBrace(tex, open);
+    if (end < 0) return tex;
+    return `${tex.slice(0, open + 1)}${content}${tex.slice(end)}`;
+  }
+
+  private applyPhoto(tex: string, photo: string): string {
+    if (/\\photo[LR]\{/.test(tex)) return photo ? tex.replace(/\\photo[LR]\{[^{}]+}\{[^{}]+}/, photo) : tex;
+    return photo ? tex.replace('\\makecvheader', `${photo}\n\\makecvheader`) : tex;
+  }
+
+  private replaceSection(tex: string, section: string, body: string): string {
+    const escaped = section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(\\\\cvsection\\{${escaped}\\}\\s*)([\\s\\S]*?)(?=\\\\cvsection\\{|\\\\switchcolumn|\\\\end\\{paracol\\}|\\\\end\\{document\\})`);
+    return pattern.test(tex) ? tex.replace(pattern, `$1${body}\n`) : tex;
+  }
+
+  private ensureSectionAfter(tex: string, after: string, section: string, body: string): string {
+    if (new RegExp(`\\\\cvsection\\{${section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\}`).test(tex)) return this.replaceSection(tex, section, body);
+    const afterPattern = new RegExp(`(\\\\cvsection\\{${after.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\}[\\s\\S]*?)(?=\\\\cvsection\\{|\\\\switchcolumn|\\\\end\\{paracol\\}|\\\\end\\{document\\})`);
+    return tex.replace(afterPattern, `$1\\cvsection{${section}}\n${body}\n`);
+  }
+
+  private canonicalizeSections(tex: string, replacements: Record<string, string>): string {
+    const body = [
+      '\\vspace{-0.3cm}',
+      '\\AtBeginEnvironment{itemize}{\\small}',
+      '\\columnratio{0.64}',
+      '\\begin{paracol}{2}',
+      '\\cvsection{Experience}',
+      replacements.EXPERIENCE,
+      '\\switchcolumn',
+      '\\cvsection{Profile}',
+      replacements.PROFILE,
+      '\\cvsection{Target Role Fit}',
+      replacements.TARGET_FIT,
+      '\\cvsection{Languages}',
+      replacements.LANGUAGES,
+      '\\cvsection{Education}',
+      replacements.EDUCATION,
+      '\\cvsection{Professional Training}',
+      replacements.TRAINING,
+      '\\end{paracol}',
+      '\\cvsection{Projects}',
+      replacements.PROJECTS,
+      '\\cvsection{Compétences clés}',
+      replacements.SKILLS
+    ].join('\n');
+    const begin = tex.indexOf('\\begin{paracol}{2}');
+    const end = tex.lastIndexOf('\\end{document}');
+    if (begin < 0 || end < 0) return this.replacePlaceholders(CV_TEMPLATE, replacements);
+    return `${tex.slice(0, begin)}${body}\n${tex.slice(end)}`;
+  }
+
+  private matchingBrace(value: string, openIndex: number): number {
+    let depth = 0;
+    for (let index = openIndex; index < value.length; index += 1) {
+      const character = value[index];
+      if (character === '\\') {
+        index += 1;
+        continue;
+      }
+      if (character === '{') depth += 1;
+      if (character === '}') {
+        depth -= 1;
+        if (depth === 0) return index;
+      }
+    }
+    return -1;
+  }
+
+  private safeAssetPath(value: string): string {
+    if (!value || /^[a-z]+:\/\//i.test(value) || value.startsWith('/') || value.startsWith('~')) return '';
+    const basename = value.replace(/\\/g, '/').split('/').filter(Boolean).pop() || '';
+    const normalized = basename.replace(/\.(png|jpe?g|webp)$/i, '');
+    return /^[A-Za-z0-9_. -]+$/.test(normalized) ? normalized : '';
   }
 
   private languages(profile: JsonRecord): string {

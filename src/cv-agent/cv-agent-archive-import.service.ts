@@ -93,8 +93,9 @@ export class CvAgentArchiveImportService {
         skippedReasons[skipReason] = (skippedReasons[skipReason] || 0) + 1;
         continue;
       }
-      const content = zip.strFromU8(data);
-      const kind = this.kind(path);
+      const binaryAsset = this.isLatexImage(path);
+      const content = binaryAsset ? Buffer.from(data).toString('base64') : zip.strFromU8(data);
+      const kind = this.kind(path, content);
       sources.push({
         repository: archiveName,
         sourceType: 'local_zip',
@@ -104,7 +105,7 @@ export class CvAgentArchiveImportService {
         path,
         kind,
         content,
-        metadata: { archiveName, sourceType: 'local_zip', size: data.length, ...this.sourceMetadata(path, kind, content) }
+        metadata: { archiveName, sourceType: 'local_zip', size: data.length, encoding: binaryAsset ? 'base64' : 'utf8', ...this.sourceMetadata(path, kind, content) }
       });
     }
 
@@ -245,17 +246,19 @@ export class CvAgentArchiveImportService {
     if (/(^|\/)(\.venv|venv|node_modules|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|dist|build|coverage)\//.test(lower)) return 'cache_or_dependency';
     if (lower.startsWith('.git/') || lower.includes('/.git/')) return 'git_metadata';
     if (lower.endsWith('.env') || lower.includes('/.env')) return 'secret_file';
-    if (/\.(pdf|png|jpe?g|gif|webp|sqlite3?|db|zip|tar|gz|pyc|so|dylib|dll|exe)$/i.test(lower)) return 'binary_or_deferred';
+    if (this.isLatexImage(lower)) return '';
+    if (/\.(pdf|gif|sqlite3?|db|zip|tar|gz|pyc|so|dylib|dll|exe)$/i.test(lower)) return 'binary_or_deferred';
     if (['makefile', 'readme', 'license'].includes(lower)) return '';
     if (!/\.(py|ya?ml|json|md|tex|cls|bib|bst|sty|toml|txt|ini|cfg|mjs|sh|gitignore)$/i.test(lower)) return 'unsupported_extension';
     return '';
   }
 
-  private kind(path: string): CvAgentSourceKind {
+  private kind(path: string, content = ''): CvAgentSourceKind {
     const lower = path.toLowerCase();
     if (lower.startsWith('profile/') || (/guillaume/.test(lower) && /(profile|decision|connaissance)/.test(lower) && lower.endsWith('.json'))) return 'profile';
     if (/^applications\/.+\/cv[^/]*\.tex$/i.test(path)) return 'historical_cv';
-    if (lower.startsWith('templates/') || lower.startsWith('applications/_shared/') || /\.(cls|bib|bst|sty)$/i.test(lower)) return 'template';
+    if (/\.tex$/i.test(lower) && /\\documentclass(?:\[[^\]]*])?\{[^{}]*altacv[^{}]*}/i.test(content)) return 'template';
+    if (lower.startsWith('templates/') || lower.startsWith('applications/_shared/') || /\.(cls|bib|bst|sty)$/i.test(lower) || this.isLatexImage(lower)) return 'template';
     if (lower.startsWith('tests/')) return 'test';
     if (lower.startsWith('job_agent/') || lower.startsWith('scripts/')) return 'behavior';
     if (lower.startsWith('docs/') || lower.endsWith('.md') || lower === 'readme') return 'documentation';
@@ -264,6 +267,10 @@ export class CvAgentArchiveImportService {
 
   private archiveName(name: string): string {
     return name.replace(/[^\w .()-]/g, '_').slice(0, 180) || 'cv-agent-archive.zip';
+  }
+
+  private isLatexImage(path: string): boolean {
+    return /\.(png|jpe?g|webp)$/i.test(path);
   }
 
   private zipLib(): ZipLibrary {

@@ -3,6 +3,7 @@ import { Injectable, NotFoundException, ServiceUnavailableException } from '@nes
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { corpusTokens, CvAgentHistoricalReference, historicalReference } from './cv-agent-corpus';
+import { CvAgentLatexSupportFile } from './cv-agent-latex.service';
 import { CvAgentSource, CvAgentSourceDocument, CvAgentSourceKind, CvAgentSourceType } from './schemas/cv-agent-source.schema';
 
 export type ImportedCvAgentSource = {
@@ -105,13 +106,19 @@ export class CvAgentSourceService {
     return references;
   }
 
-  async latexSupportFiles(userId: string): Promise<Array<{ path: string; content: string }>> {
+  async latexSupportFiles(userId: string): Promise<CvAgentLatexSupportFile[]> {
     const documents = await this.sources.find({
       userId: this.objectId(userId),
       kind: 'template',
-      path: /\.(cls|tex|bib|bst)$/i
+      path: /\.(cls|tex|bib|bst|png|jpe?g|webp)$/i
     }).sort({ path: 1 }).lean().exec();
-    return documents.map((document) => ({ path: document.path, content: String(document.content || '') })).filter((item) => item.content);
+    return documents
+      .map((document) => ({
+        path: document.path,
+        content: String(document.content || ''),
+        encoding: document.metadata?.encoding === 'base64' ? 'base64' as const : 'utf8' as const
+      }))
+      .filter((item) => item.content);
   }
 
   private objectId(value: string): Types.ObjectId {

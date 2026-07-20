@@ -16,7 +16,7 @@ import { CvAgentHistoricalReference } from './cv-agent-corpus';
 import { CvAgentEditorialGuardService } from './cv-agent-editorial-guard.service';
 import { CvAgentAnswer, CvAgentDraft, CvAgentGeneratorService } from './cv-agent-generator.service';
 import { CvAgentKnowledgeService } from './cv-agent-knowledge.service';
-import { CvAgentDocumentKind, CvAgentLatexService } from './cv-agent-latex.service';
+import { CvAgentDocumentKind, CvAgentLatexService, CvAgentLatexSupportFile } from './cv-agent-latex.service';
 import { CvAgentRendererService } from './cv-agent-renderer.service';
 import { CvAgentSourceService } from './cv-agent-source.service';
 import { CvApplication, CvApplicationDocument } from './schemas/cv-application.schema';
@@ -257,10 +257,11 @@ export class CvAgentService {
     document.targetedCv = result.targetedCv;
     document.questions = [];
     document.coverLetter = result.draft.coverLetterBody;
-    const cvTex = this.renderer.renderCv(context.profile, result.draft);
+    const supportFiles = await this.latexSupportFiles(userId);
+    const cvTex = this.renderer.renderCv(context.profile, result.draft, this.cvTemplate(supportFiles));
     const letterTex = includeLetter ? this.renderer.renderLetter(context.profile, document.company, document.role, result.draft.coverLetterBody, letterLang) : '';
-    const cvPdf = await this.compilePdf(userId, cvTex, 'cv');
-    const letterPdf = letterTex ? await this.compilePdf(userId, letterTex, 'letter') : null;
+    const cvPdf = await this.compilePdf(userId, cvTex, 'cv', supportFiles);
+    const letterPdf = letterTex ? await this.compilePdf(userId, letterTex, 'letter', supportFiles) : null;
     document.cvTex = cvTex;
     document.letterTex = letterTex;
     document.cvCompileStatus = this.compileStatus(cvPdf);
@@ -279,9 +280,20 @@ export class CvAgentService {
     return this.asRecord(helperProfile.profile);
   }
 
-  private async compilePdf(userId: string, tex: string, kind: CvAgentDocumentKind) {
-    const supportFiles = this.sourceService ? await this.sourceService.latexSupportFiles(userId) : [];
+  private async compilePdf(userId: string, tex: string, kind: CvAgentDocumentKind, supportFiles?: CvAgentLatexSupportFile[]) {
+    supportFiles = supportFiles || await this.latexSupportFiles(userId);
     return this.latex.compile(tex, kind, supportFiles);
+  }
+
+  private async latexSupportFiles(userId: string): Promise<CvAgentLatexSupportFile[]> {
+    return this.sourceService ? await this.sourceService.latexSupportFiles(userId) : [];
+  }
+
+  private cvTemplate(supportFiles: CvAgentLatexSupportFile[]): string | undefined {
+    return supportFiles
+      .filter((file) => file.encoding !== 'base64')
+      .find((file) => /(^|\/)(sample|altacv|cv_template)\.tex$/i.test(file.path) && /\\documentclass(?:\[[^\]]*])?\{[^{}]*altacv[^{}]*}/i.test(file.content))
+      ?.content;
   }
 
   private async profileContext(userId: string, offerText = ''): Promise<AgentProfileContext> {
