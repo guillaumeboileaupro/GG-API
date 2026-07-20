@@ -124,6 +124,47 @@ OLD EDUCATION
     expect(tex).not.toContain('\\addbibresource{');
   });
 
+  it('preserves a complete source template skeleton without canonicalizing sections', () => {
+    const sourceTemplate = String.raw`\documentclass[8pt,a4paper,ragged2e,withhyper]{altacv}
+\begin{document}
+\name{Old Name}
+\tagline{Old Tagline}
+\personalinfo{old}
+\makecvheader
+\begin{paracol}{2}
+% source skeleton before experience
+\cvsection{Experience}
+OLD EXPERIENCE
+\switchcolumn
+% source skeleton before profile
+\cvsection{Profile}
+OLD PROFILE
+\cvsection{Target Role Fit}
+OLD FIT
+\cvsection{Languages}
+OLD LANGUAGES
+\cvsection{Education}
+OLD EDUCATION
+\cvsection{Professional Training}
+OLD TRAINING
+\end{paracol}
+% source skeleton outside paracol
+\cvsection{Projects}
+OLD PROJECTS
+\cvsection{Compétences clés}
+OLD SKILLS
+\end{document}`;
+
+    const tex = service.renderCv(profile, draft, sourceTemplate);
+
+    expect(tex).toContain('% source skeleton before experience');
+    expect(tex).toContain('% source skeleton before profile');
+    expect(tex).toContain('% source skeleton outside paracol');
+    expect(tex).not.toContain('\\vspace{-0.3cm}');
+    expect(tex).not.toContain('OLD EXPERIENCE');
+    expect(tex).not.toContain('OLD SKILLS');
+  });
+
   it('adds a safe profile photo only when the asset path is local', () => {
     const tex = service.renderCv({ ...profile, identity: { ...profile.identity, photoUrl: 'moi.jpeg' } }, draft);
     const remote = service.renderCv({ ...profile, identity: { ...profile.identity, photoUrl: 'https://example.test/moi.jpeg' } }, draft);

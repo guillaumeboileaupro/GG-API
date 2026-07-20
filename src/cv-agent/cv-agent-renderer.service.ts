@@ -255,6 +255,7 @@ ${this.escape(fullName)}
     output = this.replaceSection(output, 'Projects', replacements.PROJECTS);
     output = this.replaceSection(output, 'Strengths', replacements.SKILLS);
     output = this.replaceSection(output, 'Compétences clés', replacements.SKILLS);
+    if (this.hasCanonicalSections(output)) return output;
     return this.canonicalizeSections(output, replacements);
   }
 
@@ -331,6 +332,12 @@ ${this.escape(fullName)}
     const end = tex.lastIndexOf('\\end{document}');
     if (begin < 0 || end < 0) return this.replacePlaceholders(CV_TEMPLATE, replacements);
     return `${tex.slice(0, begin)}${body}\n${tex.slice(end)}`;
+  }
+
+  private hasCanonicalSections(tex: string): boolean {
+    const order = this.sectionOrder(tex);
+    const expected = ['Experience', 'Profile', 'Target Role Fit', 'Languages', 'Education', 'Professional Training', 'Projects', 'Compétences clés'];
+    return order.join('|') === expected.join('|');
   }
 
   private matchingBrace(value: string, openIndex: number): number {
@@ -446,9 +453,13 @@ ${this.escape(fullName)}
   }
 
   private validateSectionOrder(tex: string): void {
-    const order = [...tex.matchAll(/\\cvsection\{([^{}]+)\}/g)].map((match) => match[1]);
+    const order = this.sectionOrder(tex);
     const expected = ['Experience', 'Profile', 'Target Role Fit', 'Languages', 'Education', 'Professional Training', 'Projects', 'Compétences clés'];
     if (order.join('|') !== expected.join('|')) throw new ServiceUnavailableException('cv_agent_template_sections_invalid');
+  }
+
+  private sectionOrder(tex: string): string[] {
+    return [...tex.matchAll(/\\cvsection\{([^{}]+)\}/g)].map((match) => match[1]);
   }
 
   private asRecord(value: unknown): JsonRecord {
