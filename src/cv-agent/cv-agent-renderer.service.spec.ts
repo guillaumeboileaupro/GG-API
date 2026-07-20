@@ -165,6 +165,67 @@ OLD SKILLS
     expect(tex).not.toContain('OLD SKILLS');
   });
 
+  it('rejects a source template that leaves unresolved placeholders', () => {
+    const sourceTemplate = String.raw`\documentclass[8pt,a4paper,ragged2e,withhyper]{altacv}
+\begin{document}
+\name{Old Name}
+\tagline{Old Tagline}
+\personalinfo{old}
+\makecvheader
+%%LEFTOVER%%
+\begin{paracol}{2}
+\cvsection{Experience}
+OLD EXPERIENCE
+\switchcolumn
+\cvsection{Profile}
+OLD PROFILE
+\cvsection{Target Role Fit}
+OLD FIT
+\cvsection{Languages}
+OLD LANGUAGES
+\cvsection{Education}
+OLD EDUCATION
+\cvsection{Professional Training}
+OLD TRAINING
+\end{paracol}
+\cvsection{Projects}
+OLD PROJECTS
+\cvsection{Compétences clés}
+OLD SKILLS
+\end{document}`;
+
+    expect(() => service.renderCv(profile, draft, sourceTemplate)).toThrow(ServiceUnavailableException);
+  });
+
+  it('drops unsafe photos from imported source templates', () => {
+    const sourceTemplate = String.raw`\documentclass[8pt,a4paper,ragged2e,withhyper]{altacv}
+\begin{document}
+\name{Old Name}
+\tagline{Old Tagline}
+\photoL{2.8cm}{https://example.test/moi.jpeg}
+\personalinfo{old}
+\makecvheader
+\begin{paracol}{2}
+\cvsection{Experience}
+OLD EXPERIENCE
+\cvsection{Strengths}
+OLD SKILLS
+\switchcolumn
+\cvsection{Summary and Strengths}
+OLD PROFILE
+\cvsection{Languages}
+OLD LANGUAGES
+\cvsection{Education And Formation }
+OLD EDUCATION
+\end{paracol}
+\end{document}`;
+
+    const tex = service.renderCv(profile, draft, sourceTemplate);
+
+    expect(tex).not.toContain('\\photoL');
+    expect(tex).not.toContain('https://example.test');
+  });
+
   it('adds a safe profile photo only when the asset path is local', () => {
     const tex = service.renderCv({ ...profile, identity: { ...profile.identity, photoUrl: 'moi.jpeg' } }, draft);
     const remote = service.renderCv({ ...profile, identity: { ...profile.identity, photoUrl: 'https://example.test/moi.jpeg' } }, draft);
@@ -268,7 +329,7 @@ OLD SKILLS
   it('normalizes missing dates and filters malformed profile entries', () => {
     const custom = {
       ...profile,
-      experience: [null, { company: 'Company', role: 'Role', startDate: '', endDate: '', location: '' }],
+      experience: [null, {}, { company: 'Company', role: 'Role', startDate: '', endDate: '', location: '' }],
       education: [null, { school: 'School', degree: 'Degree', field: '', startDate: '', endDate: null, location: '' }],
       skills: { languages: ['English', 3, ''] },
       interests: []
@@ -288,5 +349,44 @@ OLD SKILLS
     expect(tex).toContain('\\cvevent{\\textbf{Role}}{Company}{}{}');
     expect(tex).toContain('\\cvevent{Degree}{School}{}{}');
     expect(tex).toContain('\\cvskill{English}{4}');
+  });
+
+  it('covers renderer fallback helpers used for imported templates', () => {
+    const internal = service as unknown as {
+      replaceCommandBlock: (tex: string, command: string, content: string) => string;
+      applyPhoto: (tex: string, photo: string) => string;
+      canonicalizeSections: (tex: string, replacements: Record<string, string>) => string;
+      matchingBrace: (value: string, openIndex: number) => number;
+      safeAssetPath: (value: string) => string;
+      dateRank: (value: string | null) => number;
+      escapeUrl: (value: string) => string;
+    };
+
+    expect(internal.replaceCommandBlock('\\begin{document}\nbody', 'name', 'Guillaume')).toContain('\\name{Guillaume}');
+    expect(internal.replaceCommandBlock('\\name{broken', 'name', 'Guillaume')).toBe('\\name{broken');
+    expect(internal.applyPhoto('\\photoL{2.8cm}{old}\\makecvheader', '\\photoL{2.8cm}{new}')).toContain(
+      '\\photoL{2.8cm}{new}'
+    );
+    expect(internal.applyPhoto('\\makecvheader', '')).toBe('\\makecvheader');
+    expect(internal.canonicalizeSections('not a document', {
+      NAME: 'Guillaume',
+      TAGLINE: 'Engineer',
+      PERSONAL_INFO: '',
+      PHOTO: '',
+      PROFILE: 'Profile',
+      TARGET_FIT: 'Fit',
+      EXPERIENCE: 'Experience',
+      LANGUAGES: 'Languages',
+      EDUCATION: 'Education',
+      TRAINING: 'Training',
+      PROJECTS: 'Projects',
+      SKILLS: 'Skills'
+    })).toContain('\\cvsection{Experience}');
+    expect(internal.matchingBrace('\\name{broken', 5)).toBe(-1);
+    expect(internal.safeAssetPath('folder\\\\nested\\\\moi.webp')).toBe('moi');
+    expect(internal.safeAssetPath('bad?.png')).toBe('');
+    expect(internal.safeAssetPath('\\\\')).toBe('');
+    expect(internal.dateRank('soon')).toBe(0);
+    expect(internal.escapeUrl('a#b%c')).toBe('a\\#b\\%c');
   });
 });

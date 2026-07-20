@@ -1,4 +1,5 @@
 import { BadRequestException, StreamableFile } from '@nestjs/common';
+import { CvAgentArchiveImportService } from './cv-agent-archive-import.service';
 import { CvAgentController } from './cv-agent.controller';
 import { CvAgentLegacyMemoryImportService } from './cv-agent-legacy-memory-import.service';
 import { CvAgentService } from './cv-agent.service';
@@ -10,6 +11,7 @@ describe('CvAgentController additional coverage', () => {
     downloadTex: jest.fn()
   };
   const legacyMemory = { import: jest.fn() };
+  const archiveImport = { importZip: jest.fn() };
 
   beforeEach(() => jest.clearAllMocks());
 
@@ -57,6 +59,36 @@ describe('CvAgentController additional coverage', () => {
     expect(legacyMemory.import).toHaveBeenCalledWith(user.userId, {
       profile: { identity: { fullName: 'Guillaume' } }
     });
+  });
+
+  it('rejects ZIP import when importer or uploaded archive is missing', () => {
+    const unavailable = new CvAgentController(service as unknown as CvAgentService);
+    const controller = new CvAgentController(
+      service as unknown as CvAgentService,
+      legacyMemory as unknown as CvAgentLegacyMemoryImportService,
+      archiveImport as unknown as CvAgentArchiveImportService
+    );
+
+    expect(() => unavailable.importSourcesZip(user)).toThrow(BadRequestException);
+    expect(() => controller.importSourcesZip(user)).toThrow(BadRequestException);
+    expect(() => controller.importSourcesZip(user, { buffer: Buffer.alloc(0) } as Express.Multer.File)).toThrow(
+      BadRequestException
+    );
+    expect(archiveImport.importZip).not.toHaveBeenCalled();
+  });
+
+  it('imports a ZIP archive in dry-run mode for the authenticated owner', async () => {
+    const result = { imported: 0, dryRun: true };
+    archiveImport.importZip.mockResolvedValue(result);
+    const controller = new CvAgentController(
+      service as unknown as CvAgentService,
+      legacyMemory as unknown as CvAgentLegacyMemoryImportService,
+      archiveImport as unknown as CvAgentArchiveImportService
+    );
+    const file = { buffer: Buffer.from('zip') } as Express.Multer.File;
+
+    await expect(controller.importSourcesZip(user, file, 'true')).resolves.toEqual(result);
+    expect(archiveImport.importZip).toHaveBeenCalledWith(user.userId, file, true);
   });
 
   it('returns CV and letter TeX streams', async () => {

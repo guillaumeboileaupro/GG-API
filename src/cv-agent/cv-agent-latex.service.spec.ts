@@ -91,6 +91,13 @@ describe('CvAgentLatexService', () => {
     expect(mockedMkdtemp).not.toHaveBeenCalled();
   });
 
+  it('rejects empty LaTeX support files before creating a build directory', async () => {
+    await expect(new CvAgentLatexService().compile(cvTex, 'cv', [{ path: 'altacv.cls', content: '' }])).rejects.toMatchObject({
+      message: 'cv_agent_latex_support_file_invalid'
+    });
+    expect(mockedMkdtemp).not.toHaveBeenCalled();
+  });
+
   it.each([0, 15 * 1024 * 1024 + 1])('rejects an invalid PDF size of %s bytes', async (size) => {
     mockedStat.mockResolvedValue({ size } as Awaited<ReturnType<typeof stat>>);
     await expect(new CvAgentLatexService().compile(cvTex, 'cv')).rejects.toMatchObject({ message: 'cv_agent_pdf_invalid' });
