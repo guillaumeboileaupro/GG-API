@@ -11,7 +11,7 @@ import {
   PhotoDto,
   PhotoScanResultDto,
   UpdatePhotoRequestDto
-} from 'personal-cloud-shared';
+} from 'gg-shared';
 import * as exifParser from 'exif-parser';
 import sharp from 'sharp';
 import { basename, extname, join, relative, sep } from 'path';

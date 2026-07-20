@@ -5,7 +5,7 @@ import {
   AclSubjectType,
   Permission,
   ResourceType
-} from 'personal-cloud-shared';
+} from 'gg-shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { AclService } from './acl.service';

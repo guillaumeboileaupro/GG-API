@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { AuthSessionDto, MeDto } from 'personal-cloud-shared';
+import { AuthSessionDto, MeDto } from 'gg-shared';
 import { Request, Response } from 'express';
 import { CurrentUser } from '../common/current-user.decorator';
 import { appConfig } from '../common/config';

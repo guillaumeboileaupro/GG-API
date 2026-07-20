@@ -1,7 +1,7 @@
 import { Inject, Injectable, forwardRef } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { CreateGroupRequestDto, GroupDto } from 'personal-cloud-shared';
+import { CreateGroupRequestDto, GroupDto } from 'gg-shared';
 import { MembershipsService } from '../memberships/memberships.service';
 import { Group, GroupDocument } from './schemas/group.schema';
 

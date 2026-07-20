@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { promises as fs } from 'fs';
 import { dirname } from 'path';
-import { FileItemDto } from 'personal-cloud-shared';
+import { FileItemDto } from 'gg-shared';
 import { FileItem, FileDocument } from './schemas/file.schema';
 import { PhotosService } from '../photos/photos.service';
 import {

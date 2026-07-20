@@ -19,7 +19,7 @@ import { diskStorage } from 'multer';
 import { extname } from 'path';
 import { randomUUID } from 'crypto';
 import { createReadStream, existsSync, mkdirSync, promises as fs } from 'fs';
-import { FileItemDto } from 'personal-cloud-shared';
+import { FileItemDto } from 'gg-shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { resolveStorageDir } from '../common/storage-path';

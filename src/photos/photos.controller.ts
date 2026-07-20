@@ -21,7 +21,7 @@ import { randomUUID } from 'crypto';
 import { extname } from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import { Response } from 'express';
-import type { PaginatedResponseDto, PhotoDto, PhotoScanResultDto } from 'personal-cloud-shared';
+import type { PaginatedResponseDto, PhotoDto, PhotoScanResultDto } from 'gg-shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { resolveStorageDir } from '../common/storage-path';

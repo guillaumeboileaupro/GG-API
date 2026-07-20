@@ -1,5 +1,5 @@
 import { IsArray, IsBoolean, IsNumber, IsOptional, IsString } from 'class-validator';
-import type { UpdatePhotoRequestDto } from 'personal-cloud-shared';
+import type { UpdatePhotoRequestDto } from 'gg-shared';
 
 export class UpdatePhotoDto implements UpdatePhotoRequestDto {
   @IsOptional()

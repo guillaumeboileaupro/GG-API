@@ -1,7 +1,7 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { MeDto, UpdateProfileRequestDto, UserDto } from 'personal-cloud-shared';
+import { MeDto, UpdateProfileRequestDto, UserDto } from 'gg-shared';
 import { User, UserDocument } from './schemas/user.schema';
 import { UserFeatureKey, normalizeUserFeatureFlags } from './user-feature-flags';
 

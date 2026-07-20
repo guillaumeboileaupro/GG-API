@@ -2,7 +2,7 @@ import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import {
   VaultwardenSyncPrepareRequestDto as SharedVaultwardenSyncPrepareRequestDto,
   VaultwardenSyncRunRequestDto as SharedVaultwardenSyncRunRequestDto
-} from 'personal-cloud-shared';
+} from 'gg-shared';
 
 export class VaultSyncPrepareRequestDto implements SharedVaultwardenSyncPrepareRequestDto {
   @IsOptional()

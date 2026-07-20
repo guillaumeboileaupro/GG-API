@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Permission, ResourceType } from 'personal-cloud-shared';
+import { Permission, ResourceType } from 'gg-shared';
 import { AclService } from '../acl/acl.service';
 
 @Injectable()

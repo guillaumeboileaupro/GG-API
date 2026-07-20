@@ -11,7 +11,7 @@ import {
   LoginRequestDto,
   MeDto,
   RegisterRequestDto
-} from 'personal-cloud-shared';
+} from 'gg-shared';
 import { appConfig } from '../common/config';
 import { EphemeralStateService } from '../common/ephemeral-state.service';
 import { SecurityEventService } from '../common/security-event.service';

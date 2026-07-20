@@ -25,7 +25,7 @@ const buildValidProdEnv = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv
   BASE_URL: "https://api.example.com",
   CORS_ALLOWED_ORIGINS: "https://app.example.com https://admin.example.com",
   REDIS_PASSWORD: strongRedisPassword,
-  MONGO_URI: "mongodb://user:prod-pass@mongo:27017/personal_cloud",
+  MONGO_URI: "mongodb://user:prod-pass@mongo:27017/gg_project",
   ...overrides
 });
 
@@ -63,22 +63,22 @@ describe("appConfig", () => {
       ENFORCE_AUTH_SECRETS: "false",
       JWT_EXPIRES_IN: "not-a-duration",
       REFRESH_EXPIRES_IN: "3d",
-      MONGO_URI: "mongodb://user:pa ss@mongo:27017/personal_cloud"
+      MONGO_URI: "mongodb://user:pa ss@mongo:27017/gg_project"
     });
 
     expect(appConfig.jwtExpiresIn).toBe(86400);
     expect(appConfig.refreshExpiresIn).toBe(259200);
-    expect(appConfig.mongoUri).toBe("mongodb://user:pa%20ss@mongo:27017/personal_cloud");
+    expect(appConfig.mongoUri).toBe("mongodb://user:pa%20ss@mongo:27017/gg_project");
   });
 
   it("sanitizes malformed mongo credentials without crashing", () => {
     const { appConfig } = loadConfig({
       NODE_ENV: "local",
       ENFORCE_AUTH_SECRETS: "false",
-      MONGO_URI: "mongodb://us%ZZer:pa ss@mongo:27017/personal_cloud"
+      MONGO_URI: "mongodb://us%ZZer:pa ss@mongo:27017/gg_project"
     });
 
-    expect(appConfig.mongoUri).toBe("mongodb://us%25ZZer:pa%20ss@mongo:27017/personal_cloud");
+    expect(appConfig.mongoUri).toBe("mongodb://us%25ZZer:pa%20ss@mongo:27017/gg_project");
   });
 
   it("builds CORS origins from frontend and app public URLs when none are provided", () => {
@@ -216,7 +216,7 @@ describe("appConfig", () => {
     ],
     [
       "mongo URI without credentials",
-      { MONGO_URI: "mongodb://mongo:27017/personal_cloud" },
+      { MONGO_URI: "mongodb://mongo:27017/gg_project" },
       /MONGO_URI must include username\/password credentials in production/
     ],
     [

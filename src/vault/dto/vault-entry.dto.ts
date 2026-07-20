@@ -2,7 +2,7 @@ import { IsOptional, IsString, MaxLength } from 'class-validator';
 import {
   CreateVaultEntryRequestDto as SharedCreateVaultEntryRequestDto,
   UpdateVaultEntryRequestDto as SharedUpdateVaultEntryRequestDto
-} from 'personal-cloud-shared';
+} from 'gg-shared';
 
 export class CreateVaultEntryDto implements SharedCreateVaultEntryRequestDto {
   @IsString()

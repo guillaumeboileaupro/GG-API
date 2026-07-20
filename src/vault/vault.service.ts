@@ -8,7 +8,7 @@ import {
   VaultPasswordCheckDto,
   VaultPasswordCheckLevel,
   VaultPasswordChecksDto
-} from 'personal-cloud-shared';
+} from 'gg-shared';
 import { appConfig } from '../common/config';
 import { CreateVaultEntryDto, UpdateVaultEntryDto } from './dto/vault-entry.dto';
 import { VaultEntry, VaultEntryDocument } from './schemas/vault-entry.schema';

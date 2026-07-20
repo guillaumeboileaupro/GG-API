@@ -125,7 +125,7 @@ export const appConfig = {
   enforceAuthSecrets: toBool(process.env.ENFORCE_AUTH_SECRETS, (process.env.NODE_ENV ?? "local") !== "test"),
   port: parseInt(process.env.PORT ?? "3000", 10),
   trustProxy: toBool(process.env.TRUST_PROXY, true),
-  mongoUri: sanitizeMongoUri(process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/personal_cloud"),
+  mongoUri: sanitizeMongoUri(process.env.MONGO_URI ?? process.env.MONGO_URL ?? "mongodb://mongo:27017/gg_project"),
   jwtSecret: process.env.JWT_SECRET ?? "",
   // Accept both raw seconds ("900") and duration strings ("15m", "24h").
   jwtExpiresIn: parseDurationSeconds(process.env.JWT_EXPIRES_IN, 86400),
@@ -201,7 +201,7 @@ export const appConfig = {
   storageBackend: process.env.STORAGE_BACKEND ?? "localfs",
   storageBasePath: process.env.LOCALFS_BASE_PATH ?? path.resolve(process.cwd(), "data"),
   storageRoot: process.env.STORAGE_ROOT ?? '/data',
-  uploadTmpDir: process.env.UPLOAD_TMP_DIR ?? '/tmp/personal-cloud-uploads',
+  uploadTmpDir: process.env.UPLOAD_TMP_DIR ?? '/tmp/gg-project-uploads',
   filesMaxUploadBytes: parseInt(process.env.FILES_MAX_UPLOAD_BYTES ?? "104857600", 10),
   filesMaxZipEntries: parseInt(process.env.FILES_MAX_ZIP_ENTRIES ?? "4000", 10),
   filesMaxZipUncompressedBytes: parseInt(process.env.FILES_MAX_ZIP_UNCOMPRESSED_BYTES ?? "524288000", 10),

@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { AclEntryDto, AclSubjectType, Permission, ResourceType } from 'personal-cloud-shared';
+import { AclEntryDto, AclSubjectType, Permission, ResourceType } from 'gg-shared';
 import { AclEntry, AclDocument } from './schemas/acl.schema';
 
 @Injectable()

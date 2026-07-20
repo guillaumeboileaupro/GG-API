@@ -41,11 +41,11 @@ describe('DriveService', () => {
   const originalStorageBasePath = process.env.STORAGE_BASE_PATH;
 
   beforeEach(() => {
-    process.env.STORAGE_BASE_PATH = '/tmp/personal-cloud-local';
+    process.env.STORAGE_BASE_PATH = '/tmp/gg-project-local';
     process.env.STORAGE_VOLUMES = JSON.stringify([
-      { id: 'local', label: 'Local', mountPath: '/tmp/personal-cloud-local', isDefault: true, storageType: 'local' },
-      { id: 'archive', label: 'Archive', mountPath: '/tmp/personal-cloud-archive', storageType: 'nas' },
-      { id: 'mirror', label: 'Mirror', mountPath: '/tmp/personal-cloud-mirror', storageType: 'nas' }
+      { id: 'local', label: 'Local', mountPath: '/tmp/gg-project-local', isDefault: true, storageType: 'local' },
+      { id: 'archive', label: 'Archive', mountPath: '/tmp/gg-project-archive', storageType: 'nas' },
+      { id: 'mirror', label: 'Mirror', mountPath: '/tmp/gg-project-mirror', storageType: 'nas' }
     ]);
     process.env.STORAGE_REDUNDANCY_ENABLED = 'false';
     process.env.STORAGE_REDUNDANCY_VOLUMES = '';

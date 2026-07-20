@@ -52,7 +52,7 @@ npm test -- --runInBand src/auth/auth.service.spec.ts
 
 Règles pratiques:
 
-- lancer les tests depuis `personal-cloud-api`
+- lancer les tests depuis `GG-API`
 - ne pas commiter le répertoire `coverage/`
 - préférer `--runInBand` pour les specs ciblés quand un diagnostic précis est nécessaire
 

@@ -8,7 +8,7 @@ import {
   VaultwardenSyncRunRequestDto,
   VaultwardenSyncRunDto,
   VaultwardenSyncStatusDto
-} from 'personal-cloud-shared';
+} from 'gg-shared';
 import { appConfig } from '../common/config';
 import { SecurityEventService } from '../common/security-event.service';
 import { User, UserDocument } from '../users/schemas/user.schema';

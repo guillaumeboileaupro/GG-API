@@ -1,5 +1,5 @@
 import { IsArray, IsBoolean, IsDateString, IsNumber, IsObject, IsOptional, IsString } from 'class-validator';
-import type { CreatePhotoRequestDto } from 'personal-cloud-shared';
+import type { CreatePhotoRequestDto } from 'gg-shared';
 
 export class CreatePhotoDto implements CreatePhotoRequestDto {
   @IsString()
