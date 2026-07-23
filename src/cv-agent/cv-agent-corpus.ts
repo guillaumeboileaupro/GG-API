@@ -18,6 +18,14 @@ const STOPWORDS = new Set([
   'engineer', 'senior', 'junior', 'france', 'mission'
 ]);
 
+const REQUIRED_SECTION_GROUPS = [
+  ['Experience', 'Expérience'],
+  ['Profile', 'Profil'],
+  ['Target Role Fit', 'Adéquation au poste'],
+  ['Projects', 'Projets', 'Projets principaux'],
+  ['Compétences clés']
+];
+
 export function corpusTokens(value: string): Set<string> {
   const normalized = value
     .normalize('NFD')
@@ -42,15 +50,14 @@ export function historicalCvTagline(tex: string): string {
   return /\\tagline\{([^\n{}]+)\}/.exec(tex)?.[1]?.trim() || '';
 }
 
+function hasCvSection(tex: string, section: string): boolean {
+  return tex.includes(`\\cvsection{${section}}`);
+}
+
 export function isUsableHistoricalCv(tex: string): boolean {
-  const sections = [
-    '\\cvsection{Experience}',
-    '\\cvsection{Profile}',
-    '\\cvsection{Target Role Fit}',
-    '\\cvsection{Projects}',
-    '\\cvsection{Compétences clés}'
-  ];
-  if (!sections.every((section) => tex.includes(section))) return false;
+  if (!REQUIRED_SECTION_GROUPS.every((sections) => sections.some((section) => hasCvSection(tex, section)))) {
+    return false;
+  }
   return (tex.match(/\\cvevent\{/g)?.length || 0) >= 4
     && (tex.match(/\\item\s+/g)?.length || 0) >= 12
     && (tex.match(/\\cvtag\{/g)?.length || 0) >= 25;
