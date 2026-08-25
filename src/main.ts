@@ -77,16 +77,19 @@ async function bootstrap() {
     next();
   });
 
+  type CorsOriginCallback = (err: Error | null, allow?: boolean) => void;
+  const corsOriginHandler = (origin: string | undefined, callback: CorsOriginCallback) => {
+    // Allow non-browser requests
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+    // Return a clean CORS denial instead of bubbling as a 500.
+    return callback(null, false);
+  };
+
   app.enableCors({
-    origin: (origin, callback) => {
-      // Allow non-browser requests
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.has(origin)) {
-        return callback(null, true);
-      }
-      // Return a clean CORS denial instead of bubbling as a 500.
-      return callback(null, false);
-    },
+    origin: corsOriginHandler,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-XSRF-TOKEN', 'X-Request-Id'],
