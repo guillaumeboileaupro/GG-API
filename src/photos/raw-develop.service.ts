@@ -9,6 +9,8 @@ import { Model, Types } from 'mongoose';
 import { promises as fs } from 'fs';
 import { Readable } from 'stream';
 import sharp, { type PngOptions } from 'sharp';
+
+type SharpInstance = ReturnType<typeof sharp>;
 import { PhotosService } from './photos.service';
 import {
   RawDevelopSettings,
@@ -245,7 +247,7 @@ export class RawDevelopService {
     } as RawDevelopSettings;
   }
 
-  private applyAdjustments(image: sharp.Sharp, settings: RawDevelopSettings): sharp.Sharp {
+  private applyAdjustments(image: SharpInstance, settings: RawDevelopSettings): SharpInstance {
     const exposure = clamp(1 + settings.exposure * 0.12, 0.2, 3.0);
     const profileSaturationBias = settings.profile === 'landscape' ? 12 : settings.profile === 'portrait' ? -8 : 0;
     const saturation = clamp(1 + (settings.saturation + settings.vibrance * 0.6 + profileSaturationBias) / 100, 0, 3.0);
@@ -280,7 +282,7 @@ export class RawDevelopService {
     }
 
     if (settings.sharpening > 0) {
-      pipeline = pipeline.sharpen(settings.sharpening / 50);
+      pipeline = pipeline.sharpen({ sigma: settings.sharpening / 50 });
     }
 
     if (settings.noiseReduction > 10) {

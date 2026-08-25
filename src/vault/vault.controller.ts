@@ -36,7 +36,7 @@ export class VaultController {
     return this.vaultService.createEntry(user.userId, payload);
   }
 
-  @Patch('entries/:id([0-9a-fA-F]{24})')
+  @Patch('entries/:id')
   updateEntry(
     @CurrentUser() user: { userId: string },
     @Param('id') id: string,
@@ -45,13 +45,13 @@ export class VaultController {
     return this.vaultService.updateEntry(user.userId, id, payload);
   }
 
-  @Delete('entries/:id([0-9a-fA-F]{24})')
+  @Delete('entries/:id')
   async deleteEntry(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
     await this.vaultService.deleteEntry(user.userId, id);
     return { ok: true };
   }
 
-  @Get('entries/:id([0-9a-fA-F]{24})/secret')
+  @Get('entries/:id/secret')
   getEntrySecret(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
     return this.vaultService.getEntrySecret(user.userId, id);
   }

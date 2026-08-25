@@ -32,12 +32,12 @@ export class NotesController {
     return this.notesService.createNote(user.userId, body);
   }
 
-  @Get(':id([0-9a-fA-F]{24})')
+  @Get(':id')
   get(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
     return this.notesService.getNote(user.userId, id);
   }
 
-  @Patch(':id([0-9a-fA-F]{24})')
+  @Patch(':id')
   update(
     @CurrentUser() user: { userId: string },
     @Param('id') id: string,
@@ -46,18 +46,18 @@ export class NotesController {
     return this.notesService.updateNote(user.userId, id, body);
   }
 
-  @Delete(':id([0-9a-fA-F]{24})')
+  @Delete(':id')
   async softDelete(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
     await this.notesService.softDelete(user.userId, id);
     return { success: true };
   }
 
-  @Post(':id([0-9a-fA-F]{24})/restore')
+  @Post(':id/restore')
   restore(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
     return this.notesService.restore(user.userId, id);
   }
 
-  @Delete(':id([0-9a-fA-F]{24})/hard')
+  @Delete(':id/hard')
   async hardDelete(@CurrentUser() user: { userId: string }, @Param('id') id: string) {
     await this.notesService.hardDelete(user.userId, id);
     return { success: true };
