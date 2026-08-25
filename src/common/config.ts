@@ -208,6 +208,7 @@ export const appConfig = {
   filesAllowedMimeTypes: parseScopes(process.env.FILES_ALLOWED_MIME_TYPES ?? ""),
   thumbnailsPath: process.env.THUMBNAILS_PATH ?? path.join(process.env.LOCALFS_BASE_PATH ?? path.resolve(process.cwd(), "data"), "thumbnails"),
   photoAiServiceUrl: process.env.PHOTO_AI_SERVICE_URL ?? "",
+  photoAiServiceToken: process.env.PHOTO_AI_SERVICE_TOKEN ?? "",
   photoAiTimeoutMs: parseInt(process.env.PHOTO_AI_TIMEOUT_MS ?? "5000", 10),
   photoAiAutoAnalyzeOnSearch: toBool(process.env.PHOTO_AI_AUTO_ANALYZE_ON_SEARCH, false),
   photoAiSearchAnalyzeLimit: parseInt(process.env.PHOTO_AI_SEARCH_ANALYZE_LIMIT ?? "8", 10),

@@ -94,9 +94,14 @@ export class PhotoAiService {
     const timeout = setTimeout(() => controller.abort(), Math.max(300, appConfig.photoAiTimeoutMs || 5000));
 
     try {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (appConfig.photoAiServiceToken) {
+        headers['x-internal-token'] = appConfig.photoAiServiceToken;
+      }
+
       const response = await fetch(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers,
         body: JSON.stringify({
           imageBase64,
           filename: input.filename || basename(input.filePath),
