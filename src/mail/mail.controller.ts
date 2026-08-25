@@ -16,6 +16,7 @@ import {
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
+import { Public } from '../common/public.decorator';
 import { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
@@ -59,6 +60,7 @@ export class MailController {
     return res.redirect(url);
   }
 
+  @Public()
   @Get('google/callback')
   async googleCallback(@Query('code') code: string, @Query('state') state: string, @Res() res: Response) {
     const accountPageBase = `${appConfig.frontendBaseUrl.replace(/\/+$/, '')}/compte`;

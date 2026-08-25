@@ -4,10 +4,12 @@ import { Response } from 'express';
 import { createReadStream, promises as fs } from 'fs';
 import { StreamableFile } from '@nestjs/common';
 import { resolveStoragePath } from '../common/storage-path';
+import { Public } from '../common/public.decorator';
 import { SharesService } from './shares.service';
 
 @ApiTags('shares')
 @Controller('s')
+@Public()
 export class PublicSharesController {
   constructor(private readonly sharesService: SharesService) {}
 

@@ -1,10 +1,12 @@
 import { Controller, Get, HttpException, HttpStatus, Param, Query, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
+import { Public } from '../common/public.decorator';
 import { CvService } from './cv.service';
 
 @ApiTags('cv')
 @Controller()
+@Public()
 export class CvPublicController {
   private readonly rateWindowMs = 60_000;
   private readonly rateMaxRequests = 30;

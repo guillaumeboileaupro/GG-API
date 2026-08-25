@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AuthSessionDto, MeDto } from 'gg-shared';
 import { Request, Response } from 'express';
 import { CurrentUser } from '../common/current-user.decorator';
+import { Public } from '../common/public.decorator';
 import { appConfig } from '../common/config';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -27,6 +28,7 @@ const LEGACY_REFRESH_COOKIE_PATH = '/auth/refresh';
 export class AuthController {
   constructor(private readonly authService: AuthService, private readonly jwtService: JwtService) {}
 
+  @Public()
   @Post('register')
   async register(
     @Body() body: RegisterDto,
@@ -42,6 +44,7 @@ export class AuthController {
     return this.stripRefreshToken(session);
   }
 
+  @Public()
   @Post('login')
   async login(
     @Body() body: LoginDto,
@@ -57,6 +60,7 @@ export class AuthController {
     return this.stripRefreshToken(session);
   }
 
+  @Public()
   @Post('refresh')
   async refresh(
     @Body() body: Partial<RefreshDto>,
@@ -109,11 +113,13 @@ export class AuthController {
     return this.authService.getMe(user.userId);
   }
 
+  @Public()
   @Post('forgot/request')
   async requestPasswordReset(@Body() body: ForgotPasswordRequestDto) {
     return this.authService.requestPasswordReset(body.email, body.mode ?? 'both');
   }
 
+  @Public()
   @Post('forgot/confirm')
   async confirmPasswordReset(@Body() body: ResetPasswordDto) {
     return this.authService.resetPassword(body);

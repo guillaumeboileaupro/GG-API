@@ -1,9 +1,11 @@
 import { Body, Controller, Get, Post, Req } from '@nestjs/common';
 import { Request } from 'express';
+import { Public } from '../common/public.decorator';
 import { PublicContactSubmitDto } from './dto/public-contact-submit.dto';
 import { PublicContactService } from './public-contact.service';
 
 @Controller('public/contact')
+@Public()
 export class PublicContactController {
   constructor(private readonly service: PublicContactService) {}
 

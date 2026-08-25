@@ -4,6 +4,7 @@ import { Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { appConfig } from '../common/config';
 import { CurrentUser } from '../common/current-user.decorator';
+import { Public } from '../common/public.decorator';
 import { CvService } from './cv.service';
 
 @ApiTags('cv')
@@ -21,6 +22,7 @@ export class CvLinkedinController {
     return { url };
   }
 
+  @Public()
   @Get('callback')
   async callback(
     @Query('code') code: string,

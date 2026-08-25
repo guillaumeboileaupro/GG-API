@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
+import { Public } from '../common/public.decorator';
 import { appConfig } from '../common/config';
 import { MailAccountsService } from './mail-accounts.service';
 import { GoogleMailAuthService } from './google.service';
@@ -56,6 +57,7 @@ export class AuthGoogleController {
     }
   }
 
+  @Public()
   @Get('callback')
   async callback(
     @Query('code') code: string,
