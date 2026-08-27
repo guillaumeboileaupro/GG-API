@@ -13,7 +13,7 @@ import {
   UseGuards,
   UseInterceptors
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
 import { Public } from '../common/public.decorator';
@@ -62,6 +62,8 @@ export class MailController {
 
   @Public()
   @Get('google/callback')
+  @ApiOperation({ summary: 'Gmail OAuth callback', description: 'Browser redirect target for Google — not meant to be called directly. On success, links the Gmail account to the user found via the validated state; always redirects to the frontend account page.' })
+  @ApiResponse({ status: 302, description: 'Redirect to the frontend account page with ?google=connected or ?google=error.' })
   async googleCallback(@Query('code') code: string, @Query('state') state: string, @Res() res: Response) {
     const accountPageBase = `${appConfig.frontendBaseUrl.replace(/\/+$/, '')}/compte`;
     try {

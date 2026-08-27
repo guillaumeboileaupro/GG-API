@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AuthSessionDto, MeDto } from 'gg-shared';
 import { Request, Response } from 'express';
 import { CurrentUser } from '../common/current-user.decorator';
@@ -30,6 +30,9 @@ export class AuthController {
 
   @Public()
   @Post('register')
+  @ApiOperation({ summary: 'Register a new account', description: 'Creates the account and starts a session; refresh token is set as an httpOnly cookie.' })
+  @ApiResponse({ status: 201, description: 'Account created, session returned.' })
+  @ApiResponse({ status: 409, description: 'Email already registered.' })
   async register(
     @Body() body: RegisterDto,
     @Req() req: Request,
@@ -46,6 +49,9 @@ export class AuthController {
 
   @Public()
   @Post('login')
+  @ApiOperation({ summary: 'Log in', description: 'Rate-limited. Returns an access token and sets the refresh token as an httpOnly cookie. May require an MFA code for admin accounts.' })
+  @ApiResponse({ status: 201, description: 'Session returned.' })
+  @ApiResponse({ status: 401, description: 'Invalid credentials, disabled account, or missing/invalid MFA code.' })
   async login(
     @Body() body: LoginDto,
     @Req() req: Request,
@@ -62,6 +68,9 @@ export class AuthController {
 
   @Public()
   @Post('refresh')
+  @ApiOperation({ summary: 'Rotate the access/refresh token pair', description: 'Reads the refresh token from the httpOnly cookie (or Authorization header as fallback) and issues a new session.' })
+  @ApiResponse({ status: 201, description: 'New session returned.' })
+  @ApiResponse({ status: 401, description: 'Missing, invalid, or expired refresh token; or disabled account.' })
   async refresh(
     @Body() body: Partial<RefreshDto>,
     @Req() req: Request,
@@ -115,12 +124,17 @@ export class AuthController {
 
   @Public()
   @Post('forgot/request')
+  @ApiOperation({ summary: 'Request a password reset', description: 'Always responds the same way whether or not the email exists, to avoid account enumeration.' })
+  @ApiResponse({ status: 201, description: 'Reset request accepted (email/response is generic by design).' })
   async requestPasswordReset(@Body() body: ForgotPasswordRequestDto) {
     return this.authService.requestPasswordReset(body.email, body.mode ?? 'both');
   }
 
   @Public()
   @Post('forgot/confirm')
+  @ApiOperation({ summary: 'Confirm a password reset', description: 'Completes the reset using the token sent by email/SMS.' })
+  @ApiResponse({ status: 201, description: 'Password updated.' })
+  @ApiResponse({ status: 401, description: 'Invalid or expired reset token.' })
   async confirmPasswordReset(@Body() body: ResetPasswordDto) {
     return this.authService.resetPassword(body);
   }
