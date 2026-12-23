@@ -1,0 +1,72 @@
+name: GG encrypted recovery
+on:
+  push:
+    branches: [audit/recovery-draft-1223]
+permissions:
+  contents: write
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Encrypt and verify a recovery bundle
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          cat > public.crt <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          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
+          iMts6sCtPN8GXPcKd+C8W7+s3A==
+          -----END CERTIFICATE-----
+          CERT
+          git -C "$GITHUB_WORKSPACE" bundle create "$PWD/refs.bundle" --all
+          git init --bare -q verify
+          git -C verify bundle verify "$PWD/refs.bundle" >/dev/null 2>&1
+          git -C verify fetch --quiet "$PWD/refs.bundle" '+refs/*:refs/*'
+          git -C verify fsck --full --no-dangling >/dev/null
+          diff -q <(git -C "$GITHUB_WORKSPACE" for-each-ref --format='%(objectname) %(refname)') <(git -C verify for-each-ref --format='%(objectname) %(refname)')
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in refs.bundle -out refs.cms -recip public.crt -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          sha256sum refs.bundle refs.cms
+      - name: Save and verify encrypted private draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          tag=private-recovery-20261223
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          gh release create "$tag" refs.cms --draft --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PRIVATE RECOVERY - do not publish" --notes "Encrypted Git bundle. Keep private. SHA256: $(sha256sum refs.cms | cut -d' ' -f1)"
+          test "$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p refs.cms -D check
+          cmp refs.cms check/refs.cms
+          echo DRAFT_VERIFIED
