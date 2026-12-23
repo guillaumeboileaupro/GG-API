@@ -1,0 +1,43 @@
+name: GG publication review
+on:
+  push:
+    branches: [audit/gg-visibility-check]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Count findings without disclosing content
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o scanner.tgz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scanner.tgz' | sha256sum --check
+          tar -xzf scanner.tgz gitleaks
+          trap 'rm -f findings.json' EXIT
+          ./gitleaks git --log-opts='--all --full-history' --redact=100 --exit-code 0 --report-format json --report-path findings.json "$GITHUB_WORKSPACE" > /dev/null 2>&1
+          python3 - <<'PY'
+          import json,collections,re
+          def report(scope):
+              a=json.load(open("findings.json"))
+              for (f,r),c in collections.Counter((x["File"],x["RuleID"]) for x in a).items():
+                  print("SUMMARY",scope,re.sub(r'[^a-zA-Z0-9._/-]',"_",f)[:110],r,c)
+              print("TOTAL",scope,len(a))
+          report("history")
+          PY
+          rm findings.json
+          ./gitleaks dir --redact=100 --exit-code 0 --report-format json --report-path findings.json "$GITHUB_WORKSPACE" > /dev/null 2>&1
+          python3 - <<'PY'
+          import json,collections,re,os
+          a=json.load(open("findings.json"))
+          for (f,r),c in collections.Counter((x["File"],x["RuleID"]) for x in a).items():
+              print("SUMMARY","current",re.sub(r'[^a-zA-Z0-9._/-]',"_",os.path.relpath(f,os.environ["GITHUB_WORKSPACE"]))[:110],r,c)
+          print("TOTAL","current",len(a))
+          PY
