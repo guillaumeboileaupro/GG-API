@@ -1,0 +1,113 @@
+name: Private history rehearsal
+on:
+  push:
+    branches: [audit/gg-sanitize-test]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify temporary recovery and simulated history
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          export LC_ALL=C
+          (cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o scanner.tgz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scanner.tgz' | sha256sum --check
+          tar -xzf scanner.tgz gitleaks
+          )
+          python3 - <<'PY'
+          import subprocess as sp, tempfile, os, re
+          def git(*args,data=None):
+              return sp.check_output(['git',*args],input=data,stderr=sp.DEVNULL)
+          def heads():
+              return dict(x.split() for x in git('for-each-ref','--format=%(refname) %(objectname)','refs/remotes/origin','refs/tags').splitlines() if not x.startswith((b'refs/remotes/origin/HEAD ', b'refs/unused ')))
+          refs=heads()
+          assert refs
+          with tempfile.TemporaryDirectory() as d:
+              bundle=d+'/backup.bundle'
+              git('bundle','create',bundle,*refs)
+              git('init','--bare','-q',d+'/restore')
+              git('-C',d+'/restore','bundle','verify',bundle)
+              git('-C',d+'/restore','fetch','--quiet',bundle,*[k+b':'+k for k in refs])
+              git('-C',d+'/restore','fsck','--full','--no-dangling')
+              restored=dict(x.split() for x in git('-C',d+'/restore','for-each-ref','--format=%(refname) %(objectname)').splitlines())
+              assert all(restored.get(k)==v for k,v in refs.items())
+              print('RECOVERY_OK',len(refs),flush=True)
+          import json
+          scanner=os.environ['RUNNER_TEMP']+'/gitleaks'
+          def scan(repo):
+              with tempfile.TemporaryDirectory() as d:
+                  file=d+'/report.json'
+                  sp.run([scanner,'git','--log-opts=--all --full-history','--redact=100','--exit-code','0','--report-format','json','--report-path',file,repo],cwd=d,stdout=sp.DEVNULL,stderr=sp.DEVNULL,check=True)
+                  return json.load(open(file))
+          allowed={'src/assets/i18n/fr.json','src/cv/cv.service.ts','scripts/security/domain_dns_check.sh'}
+          found=scan(os.getcwd())
+          bad={}
+          for x in found:
+              if x['File'] in allowed: continue
+              assert x['File'] in ['Untitled-1.yml','.env.local.example','.env','.env.prod','.env.local','.env.example','.env.prod.example']
+              oid=git('rev-parse',x['Commit']+':'+x['File']).strip()
+              bad.setdefault(oid,set()).update(range(x['StartLine'],x['EndLine']+1))
+          def write(kind,data):
+              return git('hash-object','-t',kind,'-w','--stdin',data=data).strip()
+          def entries(t):
+              return git('ls-tree','-z',t).split(b'\0')[:-1]
+          mapped={}; trees={}; blobs=set(); signed=0; differences=0
+          for sha in git('rev-list','--topo-order','--reverse',*refs.values()).splitlines():
+              raw=git('cat-file','commit',sha)
+              hdr,msg=raw.split(b'\n\n',1)
+              t=hdr.splitlines()[0].split()[1]
+              if t not in trees:
+                  rows=entries(t); out=[]
+                  for row in rows:
+                      attr,name=row.split(b'\t',1)
+                      mode,kind,oid=attr.split()
+                      if name in [b'.env',b'.env.prod',b'.env.local',b'Untitled-1.yml']:
+                          blobs.add(oid)
+                          continue
+                      if oid in bad:
+                          assert name.endswith(b'.example') and kind==b'blob'
+                          lines=git('cat-file','blob',oid).splitlines(keepends=True)
+                          for index in bad[oid]:
+                              key,sep,val=lines[index-1].partition(b'=')
+                              assert sep and re.fullmatch(rb'[A-Za-z0-9_]+',key)
+                              lines[index-1]=key+b'=not_configured'+val[len(val.rstrip(b'\r\n')):]
+                          blobs.add(oid)
+                          row=mode+b' blob '+write('blob',b''.join(lines))+b'\t'+name
+                      out.append(row)
+                  nt=t if out==rows else git('mktree','-z',data=b'\0'.join(out)+b'\0').strip()
+                  assert entries(nt)==out
+                  trees[t]=nt
+              newhdr=b'\n'.join(b'tree '+trees[t] if line.startswith(b'tree ') else b'parent '+mapped[line[7:]] if line.startswith(b'parent ') else line for line in hdr.split(b'\n'))
+              if newhdr!=hdr:
+                  signed+=int(b'\ngpgsig ' in hdr)
+                  newhdr=re.sub(rb'(?m)^gpgsig [^\n]*(?:\n [^\n]*)*\n?',b'',newhdr)
+                  mapped[sha]=write('commit',newhdr+b'\n\n'+msg)
+              else: mapped[sha]=sha
+          with tempfile.TemporaryDirectory() as d:
+              git('init','--bare','-q',d)
+              for k,v in refs.items():
+                  assert k.startswith(b'refs/remotes/origin/')
+                  if mapped[v]!=v:
+                      changed=git('diff','--name-only','-z',v,mapped[v]).split(b'\0')[:-1]
+                      if changed:
+                          print('DIFF',k.decode(),[p.decode() for p in changed])
+                          differences+=1
+              for v in set(refs.values()):
+                  git('-C',d,'fetch','--quiet','--no-tags',os.getcwd(),mapped[v]+b':refs/heads/check-'+v)
+              git('-C',d,'fsck','--full','--no-dangling')
+              remaining=[x for x in scan(d) if x['File'] not in allowed]
+              print('RESULT',len(mapped),sum(x!=y for x,y in mapped.items()),sum(mapped[v]!=v for v in refs.values()),differences,signed,len(blobs),len(remaining))
+              assert not remaining
+          for v,w in mapped.items():
+              if v!=w: print('MAP',v.decode(),w.decode())
+          PY
