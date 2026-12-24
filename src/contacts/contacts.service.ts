@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { ContactDto } from 'gg-shared';
+import { ContactDto, PaginatedResponseDto, PaginationQueryDto } from 'gg-shared';
 import { Contact, ContactDocument } from './schemas/contact.schema';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
@@ -12,12 +12,27 @@ type ContactValueInput = { value: string; label?: string };
 export class ContactsService {
   constructor(@InjectModel(Contact.name) private readonly contactModel: Model<ContactDocument>) {}
 
-  async list(ownerId: string): Promise<ContactDto[]> {
-    const items = await this.contactModel
-      .find({ ownerId: new Types.ObjectId(ownerId) })
-      .sort({ displayName: 1, createdAt: -1 })
-      .exec();
-    return items.map((item) => this.toDto(item));
+  async list(ownerId: string, query: PaginationQueryDto = {}): Promise<PaginatedResponseDto<ContactDto>> {
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(500, Math.max(1, query.pageSize ?? 500));
+    const filter = { ownerId: new Types.ObjectId(ownerId) };
+
+    const [items, total] = await Promise.all([
+      this.contactModel
+        .find(filter)
+        .sort({ displayName: 1, createdAt: -1 })
+        .skip((page - 1) * pageSize)
+        .limit(pageSize)
+        .exec(),
+      this.contactModel.countDocuments(filter).exec()
+    ]);
+
+    return {
+      items: items.map((item) => this.toDto(item)),
+      page,
+      pageSize,
+      total
+    };
   }
 
   async get(ownerId: string, id: string): Promise<ContactDto> {

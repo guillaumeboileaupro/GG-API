@@ -1,9 +1,10 @@
 import { Controller, Get, Logger, Query, Res, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { appConfig } from '../common/config';
 import { CurrentUser } from '../common/current-user.decorator';
+import { Public } from '../common/public.decorator';
 import { CvService } from './cv.service';
 
 @ApiTags('cv')
@@ -21,7 +22,10 @@ export class CvLinkedinController {
     return { url };
   }
 
+  @Public()
   @Get('callback')
+  @ApiOperation({ summary: 'LinkedIn OAuth callback', description: 'Browser redirect target for LinkedIn — not meant to be called directly. State is validated against the value issued by `start`; always redirects back to the frontend with a status query param, success or failure.' })
+  @ApiResponse({ status: 302, description: 'Redirect to the frontend callback page with ?status=ok or ?status=error.' })
   async callback(
     @Query('code') code: string,
     @Query('state') state: string,

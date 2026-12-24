@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, PipelineStage } from 'mongoose';
+import { NoteDto, PaginatedResponseDto } from 'gg-shared';
 import { Note, NoteDocument } from './schemas/note.schema';
 import { NoteFolder, NoteFolderDocument } from './schemas/note-folder.schema';
 import { NoteRevision, NoteRevisionDocument } from './schemas/note-revision.schema';
@@ -20,7 +21,7 @@ type NoteSerializedInput = {
   _id: Types.ObjectId;
   title?: string;
   content?: string;
-  contentType?: string;
+  contentType?: NoteContentType | string;
   tags?: string[];
   folderId?: Types.ObjectId | null;
   isPinned?: boolean;
@@ -98,12 +99,12 @@ export class NotesService {
     return filter;
   }
 
-  private serializeNote(note: NoteSerializedInput) {
+  private serializeNote(note: NoteSerializedInput): NoteDto {
     return {
       id: String(note._id),
       title: note.title ?? '',
       content: note.content ?? '',
-      contentType: note.contentType ?? 'markdown',
+      contentType: (note.contentType ?? 'markdown') as NoteDto['contentType'],
       tags: note.tags ?? [],
       folderId: note.folderId ? String(note.folderId) : null,
       isPinned: note.isPinned ?? false,
@@ -135,7 +136,7 @@ export class NotesService {
     };
   }
 
-  async listNotes(userId: string, query: NotesQueryDto) {
+  async listNotes(userId: string, query: NotesQueryDto): Promise<PaginatedResponseDto<NoteDto>> {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, query.pageSize ?? 50));
     const state = query.state ?? NoteState.Active;

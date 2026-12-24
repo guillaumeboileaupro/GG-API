@@ -3,7 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { promises as fs } from 'fs';
 import { dirname } from 'path';
-import { FileItemDto } from 'gg-shared';
+import { FileItemDto, PaginatedResponseDto } from 'gg-shared';
 import { FileItem, FileDocument } from './schemas/file.schema';
 import { PhotosService } from '../photos/photos.service';
 import {
@@ -73,7 +73,10 @@ export class DriveService {
     return this.toDto(saved);
   }
 
-  async listFiles(ownerId: string, params: { folderId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }) {
+  async listFiles(
+    ownerId: string,
+    params: { folderId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }
+  ): Promise<PaginatedResponseDto<FileItemDto>> {
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
     const filter: Record<string, JsonValue> = {
@@ -111,7 +114,10 @@ export class DriveService {
     };
   }
 
-  async listFolders(ownerId: string, params: { parentId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }) {
+  async listFolders(
+    ownerId: string,
+    params: { parentId?: string; search?: string; trashed?: boolean; page?: number; pageSize?: number }
+  ): Promise<PaginatedResponseDto<FileItemDto>> {
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 200));
     const filter: Record<string, JsonValue> = {

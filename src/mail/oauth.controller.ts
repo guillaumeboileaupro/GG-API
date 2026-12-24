@@ -1,8 +1,9 @@
 import { Controller, Get, Logger, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../common/current-user.decorator';
+import { Public } from '../common/public.decorator';
 import { appConfig } from '../common/config';
 import { MailAccountsService } from './mail-accounts.service';
 import { GoogleMailAuthService } from './google.service';
@@ -56,7 +57,10 @@ export class AuthGoogleController {
     }
   }
 
+  @Public()
   @Get('callback')
+  @ApiOperation({ summary: 'Google OAuth callback (auth.google)', description: 'Browser redirect target for Google — this is the URI registered as GOOGLE_REDIRECT_URI in the Google Cloud console. Not meant to be called directly; always redirects to the frontend account page.' })
+  @ApiResponse({ status: 302, description: 'Redirect to the frontend account page with a ?google=... status query param.' })
   async callback(
     @Query('code') code: string,
     @Query('state') state: string,
