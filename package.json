@@ -2,7 +2,7 @@
   "name": "gg-api",
   "version": "1.0.0",
   "description": "NestJS API with JWT refresh, groups, memberships, ACL",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "scripts": {
     "start": "nest start",
     "start:local": "cross-env NODE_ENV=local nest start --watch",
