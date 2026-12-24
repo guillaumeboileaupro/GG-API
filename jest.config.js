@@ -37,5 +37,10 @@ module.exports = {
   transform: {
     '^.+\\.ts$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.spec.json' }]
   },
-  clearMocks: true
+  clearMocks: true,
+  // Recycle a worker once its heap exceeds this limit: a single long-lived
+  // process accumulates ts-jest/coverage state and hit the ~2 GB V8 heap
+  // ceiling in CI (exit 134). Only applies when tests run in workers,
+  // i.e. without --runInBand.
+  workerIdleMemoryLimit: '1GB'
 };
