@@ -15,7 +15,7 @@
     "worker": "node dist/worker.js",
     "test": "jest --config jest.config.js",
     "test:cov": "jest --config jest.config.js --coverage",
-    "test:cv-agent:coverage": "npm run test:cov -- --runInBand && node scripts/check-cv-agent-coverage.mjs"
+    "test:cv-agent:coverage": "npm run test:cov -- --maxWorkers=2 && node scripts/check-cv-agent-coverage.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.3",
