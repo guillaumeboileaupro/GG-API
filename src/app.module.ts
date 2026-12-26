@@ -8,8 +8,6 @@ import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { UsersModule } from './users/users.module';
 import { GroupsModule } from './groups/groups.module';
 import { MembershipsModule } from './memberships/memberships.module';
-import { AclModule } from './acl/acl.module';
-import { AuthorizationService } from './common/authz.service';
 import { PhotosModule } from './photos/photos.module';
 import { DriveModule } from './drive/drive.module';
 import { MailModule } from './mail/mail.module';
@@ -39,7 +37,6 @@ import { VaultModule } from './vault/vault.module';
     UsersModule,
     GroupsModule,
     MembershipsModule,
-    AclModule,
     DriveModule,
     PhotosModule,
     MailModule,
@@ -62,7 +59,6 @@ import { VaultModule } from './vault/vault.module';
     VaultModule
   ],
   providers: [
-    AuthorizationService,
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard
